@@ -1,11 +1,5 @@
 #version 450
 
-// TODO: Assignment 3.5
-// Now, implement percentage-closer filtering for the shadow evaluation. Instead of sampling the shadow map at
-// a single location, which creates hard shadows, sample it at multiple locations. Iterate through a small
-// kernel (e.g. 3x3) and apply a small offset before sampling the shadow map. Hint: you may use 'textureSize'
-// to obtain the size of a texture.
-
 // TODO: Assignment 3.6
 // For point lights, first declare a light struct and add the array of point lights to the uniform buffer.
 
@@ -66,7 +60,15 @@ float visibility(vec3 n, vec3 l) {
   if (p.z < 0.0 || p.z > 1.0 || any(greaterThan(abs(p.xy), vec2(1.0)))) return 1.0;
   vec2 uv = p.xy * 0.5 + 0.5;
   float bias = max(0.0001, 0.0006 * (1.0 - dot(n, l)));
-  return step(p.z - bias, texture(shadowMap, uv).r);
+  vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0));
+  float lit = 0.0;
+  for (int y = -1; y <= 1; ++y) {
+    for (int x = -1; x <= 1; ++x) {
+      float depth = textureLod(shadowMap, uv + vec2(x, y) * texel, 0.0).r;
+      lit += step(p.z - bias, depth);
+    }
+  }
+  return lit / 9.0;
 }
 
 void main() {
