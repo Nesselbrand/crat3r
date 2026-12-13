@@ -42,7 +42,7 @@ struct alignas(16) PointLight {
 };
 
 constexpr glm::vec3 hexColor(uint32_t h) {
-    return glm::vec3((h >> 16) & 0xFF, (h >> 8) & 0xFF, h & 0xF) / 255.f;
+    return glm::vec3((h >> 16) & 0xFF, (h >> 8) & 0xFF, h & 0xFF) / 255.f;
 }
 
 constexpr uint32_t MAX_LIGHTS = 8;
@@ -84,7 +84,13 @@ struct FrameUniformBuffer {
     alignas(256) glm::vec4 cameraAmbient;
     glm::vec4 sunDirection;
     glm::vec4 sunRadiance;
+    PointLight lights[MAX_LIGHTS];
+    uint32_t lightCount;
 };
+
+static_assert(sizeof(PointLight) == 32);
+static_assert(offsetof(FrameUniformBuffer, lights) == 304);
+static_assert(offsetof(FrameUniformBuffer, lightCount) == 560);
 
 struct FrameData {
     Buffer uniform;
@@ -1103,11 +1109,10 @@ class Assignment final {
         data.cameraAmbient = glm::vec4(m_app.getCameraPos(), m_ambientIntensity);
         data.sunDirection = glm::vec4(m_sunDir, 0.f);
         data.sunRadiance = glm::vec4(m_sunCol, m_sunIntensity);
+        std::copy_n(POINT_LIGHTS, m_numLights, data.lights);
+        data.lightCount = m_numLights;
         std::memcpy(m_frames[currentFrame].mapped, &data, sizeof(data));
 
-        // TODO: Assignment 3.6
-        // Add the array of point lights (POINT_LIGHTS) and the number of point lights (m_numLights) to
-        // the per-frame uniform buffer. Set the size of the array in the uniform buffer to MAX_LIGHTS.
     }
 
     //--------------------------------------------------------------------------------------------------

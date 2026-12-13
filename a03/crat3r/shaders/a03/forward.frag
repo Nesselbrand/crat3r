@@ -1,8 +1,5 @@
 #version 450
 
-// TODO: Assignment 3.6
-// For point lights, first declare a light struct and add the array of point lights to the uniform buffer.
-
 layout(location = 1) in vec3 normal;
 layout(location = 2) in vec3 position;
 layout(location = 0) in vec2 fragUv;
@@ -21,10 +18,19 @@ layout(binding = 1) uniform UniformBuffer {
 const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 1.0 / PI;
 
+struct PointLight {
+  vec3 pos;
+  float radius;
+  vec3 col;
+  float intensity;
+};
+
 layout(set = 1, binding = 1) uniform Lighting {
   vec4 cameraAmbient;
   vec4 sunDirection;
   vec4 sunRadiance;
+  PointLight lights[8];
+  uint lightCount;
 } light;
 
 float schlickGGX(float cosine, float k) {
@@ -79,5 +85,15 @@ void main() {
   vec3 l = -light.sunDirection.xyz;
   vec3 color = light.cameraAmbient.w * base.rgb;
   color += visibility(n, l) * evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
+  for (uint i = 0; i < light.lightCount; ++i) {
+    PointLight point = light.lights[i];
+    vec3 delta = point.pos - position;
+    float d2 = dot(delta, delta);
+    float ratio = d2 / (point.radius * point.radius);
+    if (ratio >= 1.0 || d2 == 0.0) continue;
+    float window = 1.0 - ratio * ratio;
+    float falloff = window * window / (1.0 + d2);
+    color += evaluateLight(n, v, delta * inversesqrt(d2), base.rgb) * point.col * point.intensity * falloff;
+  }
   outColor = vec4(color, base.a);
 }
