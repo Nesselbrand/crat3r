@@ -1,16 +1,5 @@
 #version 450
 
-// TODO: Assignment 3.4
-// First, add the shadow sampler. You can display the contents of the shadow map with this very dirty trick:
-// outColor = vec4(vec3(texture(shadowSampler, gl_FragCoord.xy / vec2(1920, 1080)).r), 1.0);
-//
-// Next, add an input for the light-space fragment position. Then, to determine whether the fragment is in shadow,
-// first, perform the perspective divide on the light-space fragment position. The resulting xy-position is the
-// shadow map coordinate in the range [-1,1]. The z-coordinate is the distance from the fragment to the light.
-// Look up the depth in the shadow map and compare the depth values to determine if the fragment is in shadow.
-// If so, set the diffuse and specular terms to zero. You may now notice severe shadow acne. Add a small depth
-// bias to counteract this phenomenon.
-
 // TODO: Assignment 3.5
 // Now, implement percentage-closer filtering for the shadow evaluation. Instead of sampling the shadow map at
 // a single location, which creates hard shadows, sample it at multiple locations. Iterate through a small
@@ -69,6 +58,17 @@ vec3 evaluateLight(vec3 n, vec3 v, vec3 l, vec3 albedo) {
   return (diffuse + specular) * nl;
 }
 
+layout(location = 3) in vec4 lightPosition;
+layout(set = 1, binding = 2) uniform sampler2D shadowMap;
+
+float visibility(vec3 n, vec3 l) {
+  vec3 p = lightPosition.xyz / lightPosition.w;
+  if (p.z < 0.0 || p.z > 1.0 || any(greaterThan(abs(p.xy), vec2(1.0)))) return 1.0;
+  vec2 uv = p.xy * 0.5 + 0.5;
+  float bias = max(0.0001, 0.0006 * (1.0 - dot(n, l)));
+  return step(p.z - bias, texture(shadowMap, uv).r);
+}
+
 void main() {
   vec4 base = ubo.baseColor;
   if (ubo.hasTexture != 0) base *= texture(texSampler, fragUv);
@@ -76,6 +76,6 @@ void main() {
   vec3 v = normalize(light.cameraAmbient.xyz - position);
   vec3 l = -light.sunDirection.xyz;
   vec3 color = light.cameraAmbient.w * base.rgb;
-  color += evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
+  color += visibility(n, l) * evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
   outColor = vec4(color, base.a);
 }

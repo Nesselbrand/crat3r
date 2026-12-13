@@ -1,9 +1,5 @@
 #version 450
 
-// TODO: Assignment 3.4
-// Add the sun's view projection matrix to the uniform buffer. Then transform the vertex position to light-space
-// and pass it to the fragment shader. Remember that the perspective divide has to be done in the fragment shader!
-
 layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec2 inUv;
 
@@ -12,6 +8,7 @@ layout(location = 1) out vec3 normal;
 layout(location = 2) out vec3 position;
 layout(set = 1, binding = 0) uniform Camera {
   mat4 viewProj;
+  mat4 sunViewProj;
 } camera;
 
 layout(location = 0) out vec2 fragUv;
@@ -21,8 +18,11 @@ layout(push_constant) uniform PushConstants {
   mat4 normalMatrix;
 } pc;
 
+layout(location = 3) out vec4 lightPosition;
+
 void main() {
   vec4 world = pc.model * vec4(inPos, 1.0);
+  lightPosition = camera.sunViewProj * world;
   position = world.xyz;
   normal = mat3(pc.normalMatrix) * inNormal;
   gl_Position = camera.viewProj * world;
