@@ -1,11 +1,5 @@
 #version 450
 
-// TODO: Assignment 3.2
-// First, add the frame uniform buffer at binding 1 of set 1. Then, perform simple Blinn-Phong lighting using
-// the new parameters. Calculate the ambient, diffuse, and specular terms and apply them to the output color.
-// As we are not performing physically accurate shading yet, you may ignore the sun's intensity for now.
-// Use some large value (e.g. 100) for the specular exponent.
-
 // TODO: Assignment 3.3
 // Add the metallic and roughness material parameters and implement the Cook-Torrance BRDF. Remember that we
 // only have a single infinetely far away directional light source with a constant intensity and color for now.
@@ -46,6 +40,20 @@ layout(binding = 1) uniform UniformBuffer {
 const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
 
+layout(set = 1, binding = 1) uniform Lighting {
+  vec4 cameraAmbient;
+  vec4 sunDirection;
+  vec4 sunRadiance;
+} light;
+
 void main() {
-  outColor = vec4(normalize(normal) * 0.5 + 0.5, 1.0);
+  vec4 base = ubo.baseColor;
+  if (ubo.hasTexture != 0) base *= texture(texSampler, fragUv);
+  vec3 n = normalize(normal);
+  vec3 v = normalize(light.cameraAmbient.xyz - position);
+  vec3 l = -light.sunDirection.xyz;
+  float diffuse = max(dot(n, l), 0.0);
+  float specular = diffuse > 0.0 ? pow(max(dot(n, normalize(l + v)), 0.0), 100.0) : 0.0;
+  vec3 ambient = light.cameraAmbient.w * base.rgb;
+  outColor = vec4(ambient + light.sunRadiance.rgb * (base.rgb * diffuse + specular), base.a);
 }

@@ -76,6 +76,9 @@ static_assert(sizeof(VertexPushConstants) == 128);
 
 struct FrameUniformBuffer {
     glm::mat4 viewProj;
+    alignas(256) glm::vec4 cameraAmbient;
+    glm::vec4 sunDirection;
+    glm::vec4 sunRadiance;
 };
 
 struct FrameData {
@@ -357,6 +360,7 @@ class Assignment final {
     void createFrameDescriptorSetLayout() {
         const std::array bindings{
             VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT},
+            VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
         };
         const VkDescriptorSetLayoutCreateInfo info{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -364,9 +368,6 @@ class Assignment final {
             .pBindings = bindings.data(),
         };
         VK_CHECK(vkCreateDescriptorSetLayout(m_app.getDevice(), &info, nullptr, &m_frameLayout));
-
-        // TODO: Assignment 3.2
-        // Add a second binding for a uniform buffer for the fragment stage.
 
         // TODO: Assignment 3.4
         // Add a third binding for the shadow map in the fragment stage.
@@ -791,7 +792,7 @@ class Assignment final {
         const std::array poolSizes = {
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                .descriptorCount = numMaterials + framesInFlight,
+                .descriptorCount = numMaterials + 2 * framesInFlight,
             },
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -865,11 +866,6 @@ class Assignment final {
     }
 
     void createFrameDescriptorSets() {
-        // TODO: Assignment 3.2
-        // Update the descriptor writes so that the vertex descriptor only covers the view-projection matrix
-        // and the fragment descriptor only covers the remaining buffer. Use 'sizeof' and 'offsetof' to find
-        // the appropriate  values for the 'offset' and 'range' parameters.
-
         // TODO: Assignment 3.4
         // Write the shadow map to the descriptor sets.
 
@@ -882,9 +878,13 @@ class Assignment final {
         for (auto& frame : m_frames) {
             VK_CHECK(vkAllocateDescriptorSets(m_app.getDevice(), &alloc, &frame.set));
             const VkDescriptorBufferInfo vertex{frame.uniform.buffer, 0, sizeof(glm::mat4)};
+            constexpr auto offset = offsetof(FrameUniformBuffer, cameraAmbient);
+            const VkDescriptorBufferInfo fragment{frame.uniform.buffer, offset, sizeof(FrameUniformBuffer) - offset};
             const std::array writes{
                 VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.set, 0, 0, 1,
                                      VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &vertex},
+                VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.set, 1, 0, 1,
+                                     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &fragment},
             };
             vkUpdateDescriptorSets(m_app.getDevice(), writes.size(), writes.data(), 0, nullptr);
         }
@@ -1012,12 +1012,10 @@ class Assignment final {
     void updateFrameUniformBuffer(uint32_t currentFrame) {
         FrameUniformBuffer data{};
         data.viewProj = m_app.getProjMat() * m_app.getViewMat();
+        data.cameraAmbient = glm::vec4(m_app.getCameraPos(), m_ambientIntensity);
+        data.sunDirection = glm::vec4(m_sunDir, 0.f);
+        data.sunRadiance = glm::vec4(m_sunCol, m_sunIntensity);
         std::memcpy(m_frames[currentFrame].mapped, &data, sizeof(data));
-
-        // TODO: Assignment 3.2
-        // Write the camera position, the sun's direction, color, and intensity, as well as the ambient
-        // intensity, to the uniform buffer. You can obtain them from 'm_app.getCameraPos()', 'm_sunDir',
-        // 'm_sunCol', 'm_sunIntensity', and 'm_ambientIntensity'.
 
         // TODO: Assignment 3.4
         // Add the sun's view-projection matrix ('m_sunViewProj') to the uniform buffer.
