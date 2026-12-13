@@ -68,17 +68,25 @@ vec3 evaluateLight(vec3 n, vec3 v, vec3 l, vec3 albedo) {
 layout(location = 3) in vec4 lightPosition;
 layout(set = 1, binding = 2) uniform sampler2D shadowMap;
 
-float visibility(vec3 n, vec3 l) {
+float visibility() {
   vec3 p = lightPosition.xyz / lightPosition.w;
+  vec2 size = vec2(textureSize(shadowMap, 0));
+  vec3 receiver = vec3((p.xy * 0.5 + 0.5) * size, p.z);
+  vec3 plane = cross(dFdx(receiver), dFdy(receiver));
   if (p.z < 0.0 || p.z > 1.0 || any(greaterThan(abs(p.xy), vec2(1.0)))) return 1.0;
-  vec2 uv = p.xy * 0.5 + 0.5;
-  float bias = max(0.0001, 0.0006 * (1.0 - dot(n, l)));
-  vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0));
+  if (plane.z <= 1e-8) return 0.0;
+  vec2 slope = -plane.xy / plane.z;
+  float bias = 0.06 / size.x;
+  vec2 center = floor(receiver.xy) + 0.5;
   float lit = 0.0;
+
   for (int y = -1; y <= 1; ++y) {
     for (int x = -1; x <= 1; ++x) {
-      float depth = textureLod(shadowMap, uv + vec2(x, y) * texel, 0.0).r;
-      lit += step(p.z - bias, depth);
+      vec2 sampleCenter = center + vec2(x, y);
+      float depth = textureLod(shadowMap, sampleCenter / size, 0.0).r;
+      float correction = dot(slope, sampleCenter - receiver.xy);
+      float reference = p.z + clamp(correction, -10.0 / size.x, 10.0 / size.x);
+      lit += step(reference - bias, depth);
     }
   }
   return lit / 9.0;
@@ -99,7 +107,7 @@ void main() {
   }
   vec3 color = light.cameraAmbient.w * base.rgb;
   if (light.sunRadiance.w > 0.0)
-    color += visibility(n, l) * evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
+    color += visibility() * evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
   while (mask != 0u) {
     int i = findLSB(mask);
     mask &= mask - 1u;
