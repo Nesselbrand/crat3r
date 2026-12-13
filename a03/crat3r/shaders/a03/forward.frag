@@ -1,9 +1,5 @@
 #version 450
 
-// TODO: Assignment 3.3
-// Add the metallic and roughness material parameters and implement the Cook-Torrance BRDF. Remember that we
-// only have a single infinetely far away directional light source with a constant intensity and color for now.
-
 // TODO: Assignment 3.4
 // First, add the shadow sampler. You can display the contents of the shadow map with this very dirty trick:
 // outColor = vec4(vec3(texture(shadowSampler, gl_FragCoord.xy / vec2(1920, 1080)).r), 1.0);
@@ -35,10 +31,12 @@ layout(binding = 0) uniform sampler2D texSampler;
 layout(binding = 1) uniform UniformBuffer {
   vec4 baseColor;
   uint hasTexture;
+  float metallic;
+  float roughness;
 } ubo;
 
 const float PI = 3.14159265358979323846264338327950288;
-const float INV_PI = 0.31831015504887652430775499030746;
+const float INV_PI = 1.0 / PI;
 
 layout(set = 1, binding = 1) uniform Lighting {
   vec4 cameraAmbient;
@@ -46,14 +44,38 @@ layout(set = 1, binding = 1) uniform Lighting {
   vec4 sunRadiance;
 } light;
 
+float schlickGGX(float cosine, float k) {
+  return cosine / (cosine * (1.0 - k) + k);
+}
+
+vec3 evaluateLight(vec3 n, vec3 v, vec3 l, vec3 albedo) {
+  float nl = dot(n, l);
+  float nv = dot(n, v);
+  if (nl <= 0.0 || nv <= 0.0) return vec3(0.0);
+
+  vec3 halfVector = normalize(l + v);
+  float nh = clamp(dot(n, halfVector), 0.0, 1.0);
+  float vh = clamp(dot(v, halfVector), 0.0, 1.0);
+  float r = clamp(ubo.roughness, 0.045, 1.0);
+  float a2 = r * r * r * r;
+  float d = (1.0 - nh * nh) + nh * nh * a2;
+  float distribution = a2 / (PI * d * d);
+  float k = (r + 1.0) * (r + 1.0) / 8.0;
+  float geometry = schlickGGX(nl, k) * schlickGGX(nv, k);
+  vec3 f0 = mix(vec3(0.04), albedo, ubo.metallic);
+  vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
+  vec3 specular = distribution * geometry * fresnel / max(4.0 * nl * nv, 0.00001);
+  vec3 diffuse = (1.0 - fresnel) * (1.0 - ubo.metallic) * albedo * INV_PI;
+  return (diffuse + specular) * nl;
+}
+
 void main() {
   vec4 base = ubo.baseColor;
   if (ubo.hasTexture != 0) base *= texture(texSampler, fragUv);
   vec3 n = normalize(normal);
   vec3 v = normalize(light.cameraAmbient.xyz - position);
   vec3 l = -light.sunDirection.xyz;
-  float diffuse = max(dot(n, l), 0.0);
-  float specular = diffuse > 0.0 ? pow(max(dot(n, normalize(l + v)), 0.0), 100.0) : 0.0;
-  vec3 ambient = light.cameraAmbient.w * base.rgb;
-  outColor = vec4(ambient + light.sunRadiance.rgb * (base.rgb * diffuse + specular), base.a);
+  vec3 color = light.cameraAmbient.w * base.rgb;
+  color += evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
+  outColor = vec4(color, base.a);
 }

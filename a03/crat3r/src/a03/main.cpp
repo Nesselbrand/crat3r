@@ -90,6 +90,8 @@ struct FrameData {
 struct MaterialUniformBuffer {
     glm::vec4 baseColor;
     int32_t hasTexture;
+    float metallic;
+    float roughness;
 };
 
 
@@ -757,15 +759,14 @@ class Assignment final {
     }
 
     void createMaterialUniformBuffers() {
-        // TODO: Assignment 3.3
-        // Write the 'metallic' and 'roughness' parameters from the materials to the uniform buffers.
-
         m_materialUniformBuffers.reserve(m_scene.materials.size());
 
         for (const auto& material : m_scene.materials) {
             const MaterialUniformBuffer uniformBuffer{
                 .baseColor = glm::vec4(material.colDiffuse, material.opacity),
                 .hasTexture = material.texDiffuseIdx.has_value(),
+                .metallic = material.metallic,
+                .roughness = material.roughness,
             };
 
             m_materialUniformBuffers.push_back(uploadBufferWithStaging(
