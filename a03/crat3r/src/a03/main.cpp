@@ -17,6 +17,7 @@
 #include "common/image.hpp"
 #include "common/scene.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdio>
@@ -46,6 +47,8 @@ constexpr glm::vec3 hexColor(uint32_t h) {
 }
 
 constexpr uint32_t MAX_LIGHTS = 8;
+constexpr uint32_t TILE_SIZE = 16;
+static_assert(MAX_LIGHTS <= 32);
 
 constexpr PointLight POINT_LIGHTS[MAX_LIGHTS] = {
     PointLight{glm::vec3(0.204881f, 0.109195f, -0.11035f), 0.16f, hexColor(0xFF6AAF), 18.f},
@@ -86,6 +89,9 @@ struct FrameUniformBuffer {
     glm::vec4 sunRadiance;
     PointLight lights[MAX_LIGHTS];
     uint32_t lightCount;
+    uint32_t tileColumns;
+    uint32_t tileSize;
+    uint32_t showTiles;
 };
 
 static_assert(sizeof(PointLight) == 32);
@@ -94,6 +100,8 @@ static_assert(offsetof(FrameUniformBuffer, lightCount) == 560);
 
 struct FrameData {
     Buffer uniform;
+    Buffer tiles;
+    void* tileData{};
     void* mapped{};
     VkDescriptorSet set{};
 };
@@ -104,7 +112,6 @@ struct MaterialUniformBuffer {
     float metallic;
     float roughness;
 };
-
 
 //--------------------------------------------------------------------------------------------------
 
@@ -154,6 +161,7 @@ class Assignment final {
         createDescriptorPool();
         createMaterialDescriptorSets();
         createFrameDescriptorSets();
+        createTileBuffers();
     }
 
     void run() {
@@ -167,6 +175,7 @@ class Assignment final {
                 recordCommandBuffer(commandBuffer);
             },
             [&]() { // onResize
+                freeTileBuffers();
                 freeFramebuffer();
                 freeColorResources();
                 freeDepthResources();
@@ -174,6 +183,7 @@ class Assignment final {
                 createColorResources();
                 createDepthResources();
                 createFramebuffer();
+                createTileBuffers();
             }
         );
     }
@@ -184,6 +194,7 @@ class Assignment final {
 
         vkDestroyDescriptorSetLayout(device, m_materialDescriptorSetLayout, nullptr);
         vkDestroyDescriptorPool(device, m_descriptorPool, nullptr);
+        freeTileBuffers();
 
         vkDestroyFramebuffer(device, m_shadowFramebuffer, nullptr);
         vkDestroySampler(device, m_shadowSampler, nullptr);
@@ -268,6 +279,7 @@ class Assignment final {
     };
     std::vector<TransparentNode> m_transparentNodes;
 
+    bool m_showTiles = false;
     bool m_sunRotate = true;
     float m_sunTime = 0.f;
     int m_selectedLighting = 0;
@@ -397,6 +409,7 @@ class Assignment final {
             VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT},
             VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
             VkDescriptorSetLayoutBinding{2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+            VkDescriptorSetLayoutBinding{3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
         };
         const VkDescriptorSetLayoutCreateInfo info{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -442,7 +455,6 @@ class Assignment final {
 
     void createPipeline(bool shadow) {
         const auto vertShaderCode = Fs::readFile(shadow ? "shaders/a03/shadow.vert.spv" : "shaders/a03/forward.vert.spv");
-
 
         const VkShaderModule vertShaderModule = createShaderModule(m_app.getDevice(), vertShaderCode);
         const VkShaderModule fragShaderModule = shadow ? VK_NULL_HANDLE :
@@ -657,7 +669,7 @@ class Assignment final {
         VK_CHECK(vkCreateFramebuffer(m_app.getDevice(), &framebufferInfo, nullptr, &m_framebuffer));
     }
 
-    void freeFramebuffer() { //
+    void freeFramebuffer() {
         vkDestroyFramebuffer(m_app.getDevice(), m_framebuffer, nullptr);
     }
 
@@ -866,6 +878,7 @@ class Assignment final {
         const uint32_t framesInFlight = m_app.getSwapchain().getMaxFramesInFlight();
 
         const std::array poolSizes = {
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, framesInFlight},
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                 .descriptorCount = numMaterials + 2 * framesInFlight,
@@ -1105,6 +1118,78 @@ class Assignment final {
         vkCmdDrawIndexed(commandBuffer, numIndices, 1, 0, 0, 0);
     }
 
+    static uint32_t tileCount(uint32_t pixels) {
+        return (pixels + TILE_SIZE - 1) / TILE_SIZE;
+    }
+
+    void createTileBuffers() {
+        const auto extent = m_app.getRenderTargetExtent();
+        const auto bytes = sizeof(uint32_t) * tileCount(extent.width) * tileCount(extent.height);
+        const auto allocator = m_app.getAllocator();
+        for (auto& frame : m_frames) {
+            VK_CHECK(frame.tiles.init(allocator, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
+            VK_CHECK(vmaMapMemory(allocator, frame.tiles.allocation, &frame.tileData));
+            const VkDescriptorBufferInfo buffer{frame.tiles.buffer, 0, bytes};
+            const VkWriteDescriptorSet write{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = frame.set,
+                .dstBinding = 3,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .pBufferInfo = &buffer,
+            };
+            vkUpdateDescriptorSets(m_app.getDevice(), 1, &write, 0, nullptr);
+        }
+    }
+
+    void freeTileBuffers() {
+        const auto allocator = m_app.getAllocator();
+        for (auto& frame : m_frames) {
+            vmaUnmapMemory(allocator, frame.tiles.allocation);
+            frame.tiles.deinit(allocator);
+        }
+    }
+
+    static uint32_t intersectLights(const FrameUniformBuffer& data, const glm::vec4& plane) {
+        const float scale = glm::length(glm::vec3(plane));
+        uint32_t mask = 0;
+        for (uint32_t i = 0; i < data.lightCount; ++i) {
+            const auto& light = data.lights[i];
+            if (glm::dot(plane, glm::vec4(light.pos, 1.f)) >= -light.radius * scale)
+                mask |= 1u << i;
+        }
+        return mask;
+    }
+
+    void updateTiles(FrameData& frame, FrameUniformBuffer& data) {
+        const auto extent = m_app.getRenderTargetExtent();
+        data.tileColumns = tileCount(extent.width);
+        data.tileSize = TILE_SIZE;
+        data.showTiles = m_showTiles;
+        const auto rows = glm::transpose(data.viewProj);
+        const auto slice = [&](uint32_t index, uint32_t pixels, glm::vec4 axis) {
+            const float lo = 2.f * (index * TILE_SIZE) / pixels - 1.f;
+            const float hi = 2.f * ((index + 1) * TILE_SIZE) / pixels - 1.f;
+            return intersectLights(data, axis - lo * rows[3]) & intersectLights(data, hi * rows[3] - axis);
+        };
+        if (data.lightCount == 0) {
+            std::memset(frame.tileData, 0, sizeof(uint32_t) * data.tileColumns * tileCount(extent.height));
+            return;
+        }
+
+        std::vector<uint32_t> columns(data.tileColumns);
+        for (uint32_t x = 0; x < data.tileColumns; ++x)
+            columns[x] = slice(x, extent.width, rows[0]);
+
+        auto* masks = static_cast<uint32_t*>(frame.tileData);
+        for (uint32_t y = 0; y < tileCount(extent.height); ++y) {
+            const auto row = slice(y, extent.height, rows[1]);
+            for (auto column : columns)
+                *masks++ = column & row;
+        }
+    }
+
     void updateFrameUniformBuffer(uint32_t currentFrame) {
         FrameUniformBuffer data{};
         data.viewProj = m_app.getProjMat() * m_app.getViewMat();
@@ -1114,6 +1199,7 @@ class Assignment final {
         data.sunRadiance = glm::vec4(m_sunCol, m_sunIntensity);
         std::copy_n(POINT_LIGHTS, m_numLights, data.lights);
         data.lightCount = m_numLights;
+        updateTiles(m_frames[currentFrame], data);
         std::memcpy(m_frames[currentFrame].mapped, &data, sizeof(data));
 
     }
@@ -1136,6 +1222,7 @@ class Assignment final {
             m_numLights = MAX_LIGHTS;
         }
 
+        ImGui::Checkbox("Tile light count", &m_showTiles);
         ImGui::Checkbox("Rotate Sun", &m_sunRotate);
         if (m_sunRotate) {
             m_sunTime += m_app.getDeltaTime() * 0.2f;

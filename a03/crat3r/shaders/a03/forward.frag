@@ -31,7 +31,14 @@ layout(set = 1, binding = 1) uniform Lighting {
   vec4 sunRadiance;
   PointLight lights[8];
   uint lightCount;
+  uint tileColumns;
+  uint tileSize;
+  uint showTiles;
 } light;
+
+layout(std430, set = 1, binding = 3) readonly buffer Tiles {
+  uint masks[];
+};
 
 float schlickGGX(float cosine, float k) {
   return cosine / (cosine * (1.0 - k) + k);
@@ -83,9 +90,19 @@ void main() {
   vec3 n = normalize(normal);
   vec3 v = normalize(light.cameraAmbient.xyz - position);
   vec3 l = -light.sunDirection.xyz;
+  uvec2 tile = uvec2(gl_FragCoord.xy) / light.tileSize;
+  uint mask = masks[tile.y * light.tileColumns + tile.x];
+  if (light.showTiles != 0u) {
+    float fraction = float(bitCount(mask)) / float(max(light.lightCount, 1u));
+    outColor = vec4(fraction, 0.2, 1.0 - fraction, 1.0);
+    return;
+  }
   vec3 color = light.cameraAmbient.w * base.rgb;
-  color += visibility(n, l) * evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
-  for (uint i = 0; i < light.lightCount; ++i) {
+  if (light.sunRadiance.w > 0.0)
+    color += visibility(n, l) * evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
+  while (mask != 0u) {
+    int i = findLSB(mask);
+    mask &= mask - 1u;
     PointLight point = light.lights[i];
     vec3 delta = point.pos - position;
     float d2 = dot(delta, delta);
