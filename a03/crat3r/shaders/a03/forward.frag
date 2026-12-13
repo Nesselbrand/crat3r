@@ -1,10 +1,5 @@
 #version 450
 
-// TODO: Assignment 3.1
-// Add inputs for the fragment normal and position.
-// You can write these to the output color for debugging.
-// Remember to normalize the normals!
-
 // TODO: Assignment 3.2
 // First, add the frame uniform buffer at binding 1 of set 1. Then, perform simple Blinn-Phong lighting using
 // the new parameters. Calculate the ambient, diffuse, and specular terms and apply them to the output color.
@@ -35,6 +30,8 @@
 // TODO: Assignment 3.6
 // For point lights, first declare a light struct and add the array of point lights to the uniform buffer.
 
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec3 position;
 layout(location = 0) in vec2 fragUv;
 
 layout(location = 0) out vec4 outColor;
@@ -50,5 +47,5 @@ const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
 
 void main() {
-  outColor = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
+  outColor = vec4(normalize(normal) * 0.5 + 0.5, 1.0);
 }

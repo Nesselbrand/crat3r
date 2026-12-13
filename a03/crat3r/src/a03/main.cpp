@@ -67,11 +67,21 @@ constexpr VkSampleCountFlagBits MSAA_SAMPLES = VK_SAMPLE_COUNT_8_BIT;
 
 //--------------------------------------------------------------------------------------------------
 
-// TODO: Assignment 3.x
-// Modify these structs and add new ones as necessary.
-
 struct VertexPushConstants {
-    glm::mat4 MVP;
+    glm::mat4 model;
+    glm::mat4 normal;
+};
+
+static_assert(sizeof(VertexPushConstants) == 128);
+
+struct FrameUniformBuffer {
+    glm::mat4 viewProj;
+};
+
+struct FrameData {
+    Buffer uniform;
+    void* mapped{};
+    VkDescriptorSet set{};
 };
 
 struct MaterialUniformBuffer {
@@ -181,8 +191,11 @@ class Assignment final {
         vkDestroyPipelineLayout(device, m_pipelineLayout, nullptr);
         vkDestroyRenderPass(device, m_renderPass, nullptr);
 
-        // TODO: Assignment 3.x
-        // Destroy and free any ressources you have created.
+        vkDestroyDescriptorSetLayout(device, m_frameLayout, nullptr);
+        for (auto& frame : m_frames) {
+            vmaUnmapMemory(allocator, frame.uniform.allocation);
+            frame.uniform.deinit(allocator);
+        }
         m_app.deinit();
     }
 
@@ -211,8 +224,8 @@ class Assignment final {
     std::vector<VkImageView> m_textureImageViews;
     VkSampler m_textureSampler;
 
-    // TODO: Assignment 3.x
-    // Add any other necessary class members here.
+    VkDescriptorSetLayout m_frameLayout;
+    std::vector<FrameData> m_frames;
 
     struct TransparentNode {
         glm::mat4 transform;
@@ -342,8 +355,15 @@ class Assignment final {
     }
 
     void createFrameDescriptorSetLayout() {
-        // TODO: Assignment 3.1
-        // Create a descriptor set layout for one uniform buffer at binding zero in the vertex shader.
+        const std::array bindings{
+            VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT},
+        };
+        const VkDescriptorSetLayoutCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .bindingCount = bindings.size(),
+            .pBindings = bindings.data(),
+        };
+        VK_CHECK(vkCreateDescriptorSetLayout(m_app.getDevice(), &info, nullptr, &m_frameLayout));
 
         // TODO: Assignment 3.2
         // Add a second binding for a uniform buffer for the fragment stage.
@@ -353,16 +373,13 @@ class Assignment final {
     }
 
     void createPipelineLayout() {
-        // TODO: Assignment 3.1
-        // Add the second descriptor set layout to the pipeline layout.
-
         const VkPushConstantRange pushConstant{
             .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
             .offset = 0,
             .size = sizeof(VertexPushConstants),
         };
 
-        const std::array setLayouts{m_materialDescriptorSetLayout};
+        const std::array setLayouts{m_materialDescriptorSetLayout, m_frameLayout};
 
         const VkPipelineLayoutCreateInfo pipelineLayoutInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -389,9 +406,6 @@ class Assignment final {
     }
 
     void createPipeline() {
-        // TODO: Assignment 3.1
-        // Add another vertex input attribute description for the vertex normals.
-
         // TODO: Assignment 3.7
         // Update the sample count in the multisampling state info.
 
@@ -441,6 +455,7 @@ class Assignment final {
                 .format = VK_FORMAT_R32G32_SFLOAT,
                 .offset = offsetof(Scene::Vertex, uv),
             },
+            VkVertexInputAttributeDescription{2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Scene::Vertex, normal)},
         };
 
         const VkPipelineVertexInputStateCreateInfo vertexInputInfo{
@@ -759,11 +774,14 @@ class Assignment final {
     }
 
     void createFrameUniformBuffers() {
-        // TODO: Assignment 3.1
-        // Create uniform buffers for the per-frame data in host-visible and host-coherent memory,
-        // and map them to CPU memory.
-
         const uint32_t framesInFlight = m_app.getSwapchain().getMaxFramesInFlight();
+        m_frames.resize(framesInFlight);
+        const auto allocator = m_app.getAllocator();
+        for (auto& frame : m_frames) {
+            VK_CHECK(frame.uniform.init(allocator, sizeof(FrameUniformBuffer), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
+            VK_CHECK(vmaMapMemory(allocator, frame.uniform.allocation, &frame.mapped));
+        }
     }
 
     void createDescriptorPool() {
@@ -773,7 +791,7 @@ class Assignment final {
         const std::array poolSizes = {
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                .descriptorCount = numMaterials,
+                .descriptorCount = numMaterials + framesInFlight,
             },
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -783,7 +801,7 @@ class Assignment final {
 
         const VkDescriptorPoolCreateInfo poolInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .maxSets = numMaterials,
+            .maxSets = numMaterials + framesInFlight,
             .poolSizeCount = poolSizes.size(),
             .pPoolSizes = poolSizes.data(),
         };
@@ -847,9 +865,6 @@ class Assignment final {
     }
 
     void createFrameDescriptorSets() {
-        // TODO: Assignment 3.1
-        // Allocate the per-frame descriptor sets and write the uniform buffers to them.
-
         // TODO: Assignment 3.2
         // Update the descriptor writes so that the vertex descriptor only covers the view-projection matrix
         // and the fragment descriptor only covers the remaining buffer. Use 'sizeof' and 'offsetof' to find
@@ -858,7 +873,21 @@ class Assignment final {
         // TODO: Assignment 3.4
         // Write the shadow map to the descriptor sets.
 
-        const uint32_t framesInFlight = m_app.getSwapchain().getMaxFramesInFlight();
+        const VkDescriptorSetAllocateInfo alloc{
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .descriptorPool = m_descriptorPool,
+            .descriptorSetCount = 1,
+            .pSetLayouts = &m_frameLayout,
+        };
+        for (auto& frame : m_frames) {
+            VK_CHECK(vkAllocateDescriptorSets(m_app.getDevice(), &alloc, &frame.set));
+            const VkDescriptorBufferInfo vertex{frame.uniform.buffer, 0, sizeof(glm::mat4)};
+            const std::array writes{
+                VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.set, 0, 0, 1,
+                                     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &vertex},
+            };
+            vkUpdateDescriptorSets(m_app.getDevice(), writes.size(), writes.data(), 0, nullptr);
+        }
     }
 
     //--------------------------------------------------------------------------------------------------
@@ -877,9 +906,6 @@ class Assignment final {
     }
 
     void recordCommandBuffer(VkCommandBuffer commandBuffer) {
-        // TODO: Assignment 3.1
-        // Bind the per-frame descriptor set once before submitting the first draw call.
-
         const uint32_t currentFrame = m_app.getSwapchain().getCurrentFrameIdx();
         const VkExtent2D extent = m_app.getRenderTargetExtent();
 
@@ -921,7 +947,8 @@ class Assignment final {
 
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
 
-        const glm::mat4 viewProj = m_app.getProjMat() * m_app.getViewMat();
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout,
+                                1, 1, &m_frames[currentFrame].set, 0, nullptr);
 
         vkCmdSetDepthWriteEnable(commandBuffer, VK_TRUE);
 
@@ -930,7 +957,7 @@ class Assignment final {
         m_scene.traverseNodes([&](const glm::mat4& transform, uint32_t meshIdx) {
             if (m_scene.materials[m_scene.meshes[meshIdx].materialIdx].alphaMode ==
                 Scene::Material::AlphaMode::Opaque) {
-                makeDrawCall(commandBuffer, viewProj, transform, meshIdx);
+                makeDrawCall(commandBuffer, transform, meshIdx);
             } else {
                 const glm::vec3 d = glm::vec3(transform[3]) - m_app.getCameraPos();
                 m_transparentNodes.push_back({transform, meshIdx, glm::dot(d, d)});
@@ -944,19 +971,15 @@ class Assignment final {
         });
 
         for (const auto& node : m_transparentNodes) {
-            makeDrawCall(commandBuffer, viewProj, node.transform, node.meshIdx);
+            makeDrawCall(commandBuffer, node.transform, node.meshIdx);
         }
 
         vkCmdEndRenderPass(commandBuffer);
     }
 
     void makeDrawCall(
-        VkCommandBuffer commandBuffer, const glm::mat4& viewProj, const glm::mat4& model, uint32_t meshIdx
+        VkCommandBuffer commandBuffer, const glm::mat4& model, uint32_t meshIdx
     ) {
-        // TODO: Assignment 3.1
-        // Now, write the model and normal matrix to the push constants. The normal matrix can be obtained
-        // by using 'glm::inverseTranspose(glm::mat3(model))'.
-
         const auto& mesh = m_scene.meshes[meshIdx];
         const auto& vertexBuffer = m_vertexBuffers[meshIdx];
         const auto& indexBuffer = m_indexBuffers[meshIdx];
@@ -964,7 +987,7 @@ class Assignment final {
         const size_t numIndices = mesh.indices.size();
         const uint32_t materialIdx = mesh.materialIdx;
 
-        const VertexPushConstants pc{.MVP = viewProj * model};
+        const VertexPushConstants pc{model, glm::mat4(glm::inverseTranspose(glm::mat3(model)))};
         vkCmdPushConstants(commandBuffer, m_pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
 
         vkCmdBindDescriptorSets(
@@ -987,8 +1010,9 @@ class Assignment final {
     }
 
     void updateFrameUniformBuffer(uint32_t currentFrame) {
-        // TODO: Assignment 3.1
-        // Write the view-projection matrix to the uniform buffer of the current frame.
+        FrameUniformBuffer data{};
+        data.viewProj = m_app.getProjMat() * m_app.getViewMat();
+        std::memcpy(m_frames[currentFrame].mapped, &data, sizeof(data));
 
         // TODO: Assignment 3.2
         // Write the camera position, the sun's direction, color, and intensity, as well as the ambient
