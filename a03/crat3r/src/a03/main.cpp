@@ -84,6 +84,24 @@ struct MaterialUniformBuffer {
 
 struct FrameUniformBuffer {
     glm::mat4 viewProj;
+
+//        FrameUniformBuffer
+//    ┌──────────────────────────────┐
+//    │ viewProj          64 Byte    │ Offset 0
+//    ├──────────────────────────────┤
+//    │                              │
+//    │ Padding          192 Byte    │
+//    │                              │
+//    ├──────────────────────────────┤
+//    │ cameraAmbient     16 Byte    │ Offset 256
+//    │ sunDirection      16 Byte    │ Offset 272
+//    │ sunRadiance       16 Byte    │ Offset 288
+//    ├──────────────────────────────┤
+//    │ Padding          208 Byte    │
+//    └──────────────────────────────┘
+    alignas(256) glm::vec4 cameraAmbient;
+    glm::vec4 sunDirection;
+    glm::vec4 sunRadiance;
 };
 
 struct FrameData {
@@ -381,6 +399,12 @@ class Assignment final {
                 .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                 .descriptorCount = 1,
                 .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+            },
+            VkDescriptorSetLayoutBinding{
+                .binding = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
             },
         };
 
@@ -959,6 +983,14 @@ class Assignment final {
                 .range = sizeof(glm::mat4),
             };
 
+            constexpr auto offset = offsetof(FrameUniformBuffer, cameraAmbient);
+
+            const VkDescriptorBufferInfo fragment{
+                .buffer = frame.uniform.buffer,
+                .offset = offset,
+                .range = sizeof(FrameUniformBuffer) - offset,
+            };
+
             const std::array writes{
                 VkWriteDescriptorSet{
                     .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -967,6 +999,15 @@ class Assignment final {
                     .descriptorCount = 1,
                     .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                     .pBufferInfo = &vertex,
+                },
+
+                VkWriteDescriptorSet{
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = frame.set,
+                    .dstBinding = 1,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                    .pBufferInfo = &fragment,
                 },
             };
 
@@ -1126,6 +1167,11 @@ class Assignment final {
         FrameUniformBuffer data{};
 
         data.viewProj = m_app.getProjMat() * m_app.getViewMat();
+
+        //ambientInt + sunInt können an 4. stelle gespeichert werden, da nur 3 benötigt sind + bei einem vec3 würde eh auf 16byte (vec4) aufgefüllt werden.
+        data.cameraAmbient = glm::vec4(m_app.getCameraPos(),m_ambientIntensity);
+        data.sunDirection = glm::vec4(m_sunDir,0.f);
+        data.sunRadiance = glm::vec4(m_sunCol,m_sunIntensity);
 
         std::memcpy(
             m_frames[currentFrame].mapped,
