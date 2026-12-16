@@ -35,6 +35,7 @@ const std::string SCENE = "assets/tokyo.glb";
 
 //--------------------------------------------------------------------------------------------------
 
+
 struct alignas(16) PointLight {
     glm::vec3 pos;
     float radius;
