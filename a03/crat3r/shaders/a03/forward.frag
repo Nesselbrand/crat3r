@@ -3,6 +3,7 @@
 layout(location = 0) in vec2 fragUv;
 layout(location = 1) in vec3 normal;
 layout(location = 2) in vec3 position;
+layout(location = 3) in vec4 lightPosition;
 
 layout(location = 0) out vec4 outColor;
 
@@ -21,6 +22,8 @@ layout(set = 1, binding = 1) uniform Lighting {
     vec4 sunDirection;
     vec4 sunRadiance;
 } light;
+
+layout(set = 1, binding = 2) uniform sampler2D shadowMap;
 
 const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
@@ -68,6 +71,36 @@ vec3 evaluateLight(vec3 n, vec3 v, vec3 l, vec3 albedo) {
     return (diffuse + specular) * nl;
 }
 
+float visibility(vec3 n, vec3 l) {
+    // Perspektivische Division
+    vec3 p = lightPosition.xyz / lightPosition.w;
+
+    // NDC in Texturkoordinaten umwandeln
+    vec2 uv = p.xy * 0.5 + 0.5; // von [-1; 1] nach [0; 1]
+
+    // Shadow Acne reduzieren
+    float bias = max(0.0001, 0.01 * (1.0 - dot(n, l)));
+
+    // Größe eines Texels bestimmen
+    vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0));
+
+    // Beleuchtete Samples zählen
+    float lit = 0.0;
+
+    // 3x3 PCF-Kernel
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec2 offset = vec2(x, y) * texel;
+            float depth = textureLod(shadowMap, uv + offset, 0.0).r;
+
+            lit += step(p.z - bias, depth);
+        }
+    }
+
+    // Durchschnitt der neun Tiefenvergleiche
+    return lit / 9.0;
+}
+
 void main() {
     // Materialfarbe
     vec4 base = ubo.baseColor;
@@ -81,9 +114,9 @@ void main() {
     vec3 v = normalize(light.cameraAmbient.xyz - position);
     vec3 l = -light.sunDirection.xyz;
 
-    vec3 ambient = light.cameraAmbient.w * base.rgb;
+    vec3 color = light.cameraAmbient.w * base.rgb;
 
-    color += evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
+    color += visibility(n, l) * evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
 
     outColor = vec4(color, base.a);
 }

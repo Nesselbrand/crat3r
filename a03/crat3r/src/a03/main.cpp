@@ -75,6 +75,10 @@ struct VertexPushConstants {
     glm::mat4 normal;
 };
 
+struct ShadowPushConstants {
+    glm::mat4 mvp;
+};
+
 static_assert(sizeof(VertexPushConstants) == 128);
 
 struct MaterialUniformBuffer {
@@ -87,24 +91,26 @@ struct MaterialUniformBuffer {
 
 struct FrameUniformBuffer {
     glm::mat4 viewProj;
+    glm::mat4 sunViewProj;
 
-//        FrameUniformBuffer
-//    ┌──────────────────────────────┐
-//    │ viewProj          64 Byte    │ Offset 0
-//    ├──────────────────────────────┤
-//    │                              │
-//    │ Padding          192 Byte    │
-//    │                              │
-//    ├──────────────────────────────┤
-//    │ cameraAmbient     16 Byte    │ Offset 256
-//    │ sunDirection      16 Byte    │ Offset 272
-//    │ sunRadiance       16 Byte    │ Offset 288
-//    ├──────────────────────────────┤
-//    │ Padding          208 Byte    │
-//    └──────────────────────────────┘
+    //        FrameUniformBuffer vor 3.4
+    //    ┌──────────────────────────────┐
+    //    │ viewProj          64 Byte    │ Offset 0
+    //    ├──────────────────────────────┤
+    //    │                              │
+    //    │ Padding          192 Byte    │
+    //    │                              │
+    //    ├──────────────────────────────┤
+    //    │ cameraAmbient     16 Byte    │ Offset 256
+    //    │ sunDirection      16 Byte    │ Offset 272
+    //    │ sunRadiance       16 Byte    │ Offset 288
+    //    ├──────────────────────────────┤
+    //    │ Padding          208 Byte    │
+    //    └──────────────────────────────┘
     alignas(256) glm::vec4 cameraAmbient;
     glm::vec4 sunDirection;
     glm::vec4 sunRadiance;
+
 };
 
 struct FrameData {
@@ -216,21 +222,27 @@ class Assignment final {
 
         // TODO: Assignment 3.x
         // Destroy and free any ressources you have created.
-        vkDestroyDescriptorSetLayout(
-            device,
-            m_frameLayout,
-            nullptr
-        );
+        vkDestroyDescriptorSetLayout(device, m_frameLayout, nullptr);
 
         for (auto& frame : m_frames) {
-            vmaUnmapMemory(
-                allocator,
-                frame.uniform.allocation
-            );
+            vmaUnmapMemory(allocator, frame.uniform.allocation);
 
             frame.uniform.deinit(allocator);
         }
 
+        vkDestroyFramebuffer(device, m_shadowFramebuffer, nullptr);
+
+        vkDestroySampler(device, m_shadowSampler, nullptr);
+
+        vkDestroyImageView(device, m_shadowView, nullptr);
+
+        m_shadowImage.deinit(allocator);
+
+        vkDestroyPipeline(device, m_shadowPipeline, nullptr);
+
+        vkDestroyPipelineLayout(device, m_shadowLayout, nullptr);
+
+        vkDestroyRenderPass(device, m_shadowPass, nullptr);
         m_app.deinit();
     }
 
@@ -264,6 +276,16 @@ class Assignment final {
 
     VkDescriptorSetLayout m_frameLayout;
     std::vector<FrameData> m_frames;
+
+    VkRenderPass m_shadowPass;
+    VkPipelineLayout m_shadowLayout;
+    VkPipeline m_shadowPipeline;
+    VkFramebuffer m_shadowFramebuffer;
+
+    Image m_shadowImage;
+    VkImageView m_shadowView;
+
+    VkSampler m_shadowSampler;
 
     struct TransparentNode {
         glm::mat4 transform;
@@ -396,7 +418,7 @@ class Assignment final {
         // TODO: Assignment 3.1
         // Create a descriptor set layout for one uniform buffer at binding zero in the vertex shader.
 
-        const std::array bindings {
+        const std::array bindings{
             VkDescriptorSetLayoutBinding{
                 .binding = 0,
                 .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -409,6 +431,12 @@ class Assignment final {
                 .descriptorCount = 1,
                 .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
             },
+            VkDescriptorSetLayoutBinding{
+                .binding = 2,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+            },
         };
 
         const VkDescriptorSetLayoutCreateInfo info{
@@ -417,12 +445,7 @@ class Assignment final {
             .pBindings = bindings.data(),
         };
 
-        VK_CHECK(vkCreateDescriptorSetLayout(
-            m_app.getDevice(),
-            &info,
-            nullptr,
-            &m_frameLayout
-        ));
+        VK_CHECK(vkCreateDescriptorSetLayout(m_app.getDevice(), &info, nullptr, &m_frameLayout));
 
         // TODO: Assignment 3.2
         // Add a second binding for a uniform buffer for the fragment stage.
@@ -441,10 +464,7 @@ class Assignment final {
             .size = sizeof(VertexPushConstants),
         };
 
-        const std::array setLayouts{
-            m_materialDescriptorSetLayout,
-            m_frameLayout
-        };
+        const std::array setLayouts{m_materialDescriptorSetLayout, m_frameLayout};
 
         const VkPipelineLayoutCreateInfo pipelineLayoutInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -709,6 +729,80 @@ class Assignment final {
         // of this subpass. The second from the late fragment tests of this subpass to the fragment shader
         // of the external subpass. These dependencies ensure that the shadow render pass does not 'overtake'
         // the color render pass during rendering.
+
+        const VkAttachmentDescription depth{
+            .format = SHADOW_MAP_FORMAT,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = VK_ATTACHMENT_STORE_OP_STORE, // speichern, damit fragment shader lesen kann
+            .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+        };
+
+        const VkAttachmentReference ref{
+            .attachment = 0,
+            .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        };
+
+        const VkSubpassDescription subpass{
+            .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+            .pDepthStencilAttachment = &ref,
+        };
+
+        constexpr auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+
+        const std::array deps{
+            VkSubpassDependency{
+                .srcSubpass = VK_SUBPASS_EXTERNAL,
+                .dstSubpass = 0,
+                .srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                .dstStageMask = tests,
+                .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+                .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            },
+
+            VkSubpassDependency{
+                .srcSubpass = 0,
+                .dstSubpass = VK_SUBPASS_EXTERNAL,
+                .srcStageMask = tests,
+                .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            },
+        };
+
+        //        Forward Pass des vorherigen Frames
+        //              │
+        //              │ Shadow Map lesen
+        //              ▼
+        //            Dependency 1
+        //              │
+        //              ▼
+        //            Shadow Pass
+        //              │
+        //              │ Shadow Map schreiben
+        //              ▼
+        //            Dependency 2
+        //              │
+        //              ▼
+        //            Forward Pass
+        //              │
+        //              │ Shadow Map lesen
+        //              ▼
+
+        const VkRenderPassCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            .attachmentCount = 1,
+            .pAttachments = &depth,
+            .subpassCount = 1,
+            .pSubpasses = &subpass,
+            .dependencyCount = deps.size(),
+            .pDependencies = deps.data(),
+        };
+
+        VK_CHECK(vkCreateRenderPass(m_app.getDevice(), &info, nullptr, &m_shadowPass));
     }
 
     void createShadowPipelineLayout() {
@@ -716,6 +810,21 @@ class Assignment final {
         // Create a pipeline layout for the shadow pass without any descriptor sets and a single push constant
         // range. Add a struct for the shadow push constants to this file, which contains a model-view-projection
         // matrix.
+
+        const VkPushConstantRange range{
+            .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+            .offset = 0,
+            .size = sizeof(ShadowPushConstants),
+        };
+
+        const VkPipelineLayoutCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+
+            .pushConstantRangeCount = 1,
+            .pPushConstantRanges = &range,
+        };
+
+        VK_CHECK(vkCreatePipelineLayout(m_app.getDevice(), &info, nullptr, &m_shadowLayout));
     }
 
     void createShadowPipeline() {
@@ -723,6 +832,138 @@ class Assignment final {
         // Create a pipeline for the shadow pass. Add 'shadow.vert' as a vertex shader and no fragment shader.
         // As vertex input attributes bind only the vertex position. Color blending can be completely disabled
         // for tis pipeline.
+
+        // Vertexshader laden
+        const auto vertShaderCode = Fs::readFile("shaders/a03/shadow.vert.spv");
+
+        const VkShaderModule vertShaderModule = createShaderModule(m_app.getDevice(), vertShaderCode);
+
+        // Shader Stage
+        const VkPipelineShaderStageCreateInfo vertShaderStageInfo{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_VERTEX_BIT,
+            .module = vertShaderModule,
+            .pName = "main",
+        };
+
+        // Vertex Binding
+        const VkVertexInputBindingDescription bindingDescription{
+            .binding = 0,
+            .stride = sizeof(Scene::Vertex),
+            .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+        };
+
+        // Nur die Position als Vertexattribut
+        const VkVertexInputAttributeDescription attributeDescription{
+            .location = 0,
+            .binding = 0,
+            .format = VK_FORMAT_R32G32B32_SFLOAT,
+            .offset = offsetof(Scene::Vertex, pos),
+        };
+
+        // Vertex Input
+        const VkPipelineVertexInputStateCreateInfo vertexInputInfo{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+
+            .vertexBindingDescriptionCount = 1,
+            .pVertexBindingDescriptions = &bindingDescription,
+
+            .vertexAttributeDescriptionCount = 1,
+            .pVertexAttributeDescriptions = &attributeDescription,
+        };
+
+        // Input Assembly
+        const VkPipelineInputAssemblyStateCreateInfo inputAssembly{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+
+            .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            .primitiveRestartEnable = VK_FALSE,
+        };
+
+        // Viewport
+        const VkPipelineViewportStateCreateInfo viewportState{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+
+            .viewportCount = 1,
+            .scissorCount = 1,
+        };
+
+        // Rasterizer
+        const VkPipelineRasterizationStateCreateInfo rasterizer{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+
+            .depthClampEnable = VK_FALSE,
+            .rasterizerDiscardEnable = VK_FALSE,
+            .polygonMode = VK_POLYGON_MODE_FILL,
+            .cullMode = VK_CULL_MODE_BACK_BIT,
+            .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+            .depthBiasEnable = VK_FALSE,
+            .lineWidth = 1.0f,
+        };
+
+        // Multisampling
+        const VkPipelineMultisampleStateCreateInfo multisampling{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+
+            .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+            .sampleShadingEnable = VK_FALSE,
+        };
+
+        // Depth Testing
+        const VkPipelineDepthStencilStateCreateInfo depthStencilState{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+
+            .depthTestEnable = VK_TRUE,
+            .depthWriteEnable = VK_TRUE,
+            .depthCompareOp = VK_COMPARE_OP_LESS,
+
+            .depthBoundsTestEnable = VK_FALSE,
+            .stencilTestEnable = VK_FALSE,
+        };
+
+        // Dynamic States
+        const std::array dynamicStates{
+            VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE
+        };
+
+        const VkPipelineDynamicStateCreateInfo dynamicState{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+
+            .dynamicStateCount = dynamicStates.size(),
+            .pDynamicStates = dynamicStates.data(),
+        };
+
+        // Graphics Pipeline
+        const VkGraphicsPipelineCreateInfo pipelineInfo{
+            .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+
+            .stageCount = 1,
+            .pStages = &vertShaderStageInfo,
+
+            .pVertexInputState = &vertexInputInfo,
+            .pInputAssemblyState = &inputAssembly,
+            .pViewportState = &viewportState,
+            .pRasterizationState = &rasterizer,
+            .pMultisampleState = &multisampling,
+            .pDepthStencilState = &depthStencilState,
+
+            .pColorBlendState = nullptr,
+
+            .pDynamicState = &dynamicState,
+
+            .layout = m_shadowLayout,
+            .renderPass = m_shadowPass,
+            .subpass = 0,
+
+            .basePipelineHandle = VK_NULL_HANDLE,
+        };
+
+        VK_CHECK(
+            vkCreateGraphicsPipelines(m_app.getDevice(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_shadowPipeline)
+        );
+
+        // Shader-Modul freigeben
+        vkDestroyShaderModule(m_app.getDevice(), vertShaderModule, nullptr);
     }
 
     void createShadowImage() {
@@ -730,17 +971,66 @@ class Assignment final {
         // Create a 2D depth image of format 'SHADOW_MAP_FORMAT' and extent 'SHADOW_MAP_EXTENT' to render the
         // shadow map to. The image usage flags have to include 'VK_IMAGE_USAGE_SAMPLED_BIT' to be able to
         // read it in the fragment shader. Additionaly, create an image view for the depth image.
+
+        VK_CHECK(m_shadowImage.init(
+            m_app.getAllocator(),
+            VK_IMAGE_TYPE_2D,
+            SHADOW_MAP_FORMAT,
+            {SHADOW_MAP_EXTENT.width, SHADOW_MAP_EXTENT.height, 1},
+            VK_SAMPLE_COUNT_1_BIT,
+            VK_IMAGE_TILING_OPTIMAL,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                VK_IMAGE_USAGE_SAMPLED_BIT, // Tiefenwerte schreiben | Tiefenwerte lesen
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        ));
+
+        const VkImageViewCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = m_shadowImage.image,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D,
+            .format = SHADOW_MAP_FORMAT,
+            .subresourceRange = {
+                VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1
+            }, // aspectMask sagt hier aus, dass wir auf die Tiefenkomponente zugreifen
+        };
+
+        VK_CHECK(vkCreateImageView(m_app.getDevice(), &info, nullptr, &m_shadowView));
     }
 
     void createShadowSampler() {
         // TODO: Assignment 3.4
         // Create a sampler for the shadow map. This sampler should use nearest neighbor filtering
         // instead of bilinear filtering.
+
+        const VkSamplerCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+            .magFilter = VK_FILTER_NEAREST,
+            .minFilter = VK_FILTER_NEAREST,
+            .addressModeU =
+                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, // Beim Sampeln auserhalb der Map wird die Randfarbe geliefert
+            .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+            .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+            .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, // Definierte Randfarbe 1.0 => Maximale Tiefe
+        };
+
+        VK_CHECK(vkCreateSampler(m_app.getDevice(), &info, nullptr, &m_shadowSampler));
     }
 
     void createShadowFramebuffer() {
         // TODO: Assignment 3.4
         // Create a framebuffer that contains the shadow depth image.
+
+        const VkFramebufferCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .renderPass = m_shadowPass,
+            .attachmentCount = 1,
+            .pAttachments = &m_shadowView,
+            .width = SHADOW_MAP_EXTENT.width,
+            .height = SHADOW_MAP_EXTENT.height,
+            .layers = 1,
+        };
+
+        VK_CHECK(vkCreateFramebuffer(m_app.getDevice(), &info, nullptr, &m_shadowFramebuffer));
     }
 
     void createVertexBuffers() {
@@ -864,11 +1154,7 @@ class Assignment final {
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
             ));
 
-            VK_CHECK(vmaMapMemory(
-                allocator,
-                frame.uniform.allocation,
-                &frame.mapped
-            ));
+            VK_CHECK(vmaMapMemory(allocator, frame.uniform.allocation, &frame.mapped));
         }
     }
 
@@ -879,11 +1165,11 @@ class Assignment final {
         const std::array poolSizes = {
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                .descriptorCount = numMaterials + framesInFlight,
+                .descriptorCount = numMaterials + 2 * framesInFlight, //aus 3.2
             },
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .descriptorCount = numMaterials,
+                .descriptorCount = numMaterials + framesInFlight,
             },
         };
 
@@ -974,16 +1260,12 @@ class Assignment final {
         };
 
         for (auto& frame : m_frames) {
-            VK_CHECK(vkAllocateDescriptorSets(
-                m_app.getDevice(),
-                &alloc,
-                &frame.set
-            ));
+            VK_CHECK(vkAllocateDescriptorSets(m_app.getDevice(), &alloc, &frame.set));
 
             const VkDescriptorBufferInfo vertex{
                 .buffer = frame.uniform.buffer,
                 .offset = 0,
-                .range = sizeof(glm::mat4),
+                .range = 2 * sizeof(glm::mat4), // viewProj und sunViewProj
             };
 
             constexpr auto offset = offsetof(FrameUniformBuffer, cameraAmbient);
@@ -992,6 +1274,12 @@ class Assignment final {
                 .buffer = frame.uniform.buffer,
                 .offset = offset,
                 .range = sizeof(FrameUniformBuffer) - offset,
+            };
+
+            const VkDescriptorImageInfo shadow{
+                .sampler = m_shadowSampler,
+                .imageView = m_shadowView,
+                .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
             };
 
             const std::array writes{
@@ -1012,15 +1300,17 @@ class Assignment final {
                     .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                     .pBufferInfo = &fragment,
                 },
+                VkWriteDescriptorSet{
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = frame.set,
+                    .dstBinding = 2,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    .pImageInfo = &shadow,
+                },
             };
 
-            vkUpdateDescriptorSets(
-                m_app.getDevice(),
-                writes.size(),
-                writes.data(),
-                0,
-                nullptr
-            );
+            vkUpdateDescriptorSets(m_app.getDevice(), writes.size(), writes.data(), 0, nullptr);
         }
     }
 
@@ -1037,6 +1327,45 @@ class Assignment final {
         // - The shadow 'camera' uses the view-projection matrix 'm_sunViewProj'.
 
         const uint32_t currentFrame = m_app.getSwapchain().getCurrentFrameIdx();
+
+        const VkClearValue clear{.depthStencil = {1.f, 0}};
+
+        const VkRenderPassBeginInfo info{
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .renderPass = m_shadowPass,
+            .framebuffer = m_shadowFramebuffer,
+            .renderArea = {{0, 0}, SHADOW_MAP_EXTENT},
+            .clearValueCount = 1,
+            .pClearValues = &clear,
+        };
+
+        vkCmdBeginRenderPass(commandBuffer, &info, VK_SUBPASS_CONTENTS_INLINE);
+
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);
+
+        const VkViewport viewport{0, 0, float(SHADOW_MAP_EXTENT.width), float(SHADOW_MAP_EXTENT.height), 0, 1};
+
+        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+
+        vkCmdSetScissor(commandBuffer, 0, 1, &info.renderArea);
+
+        vkCmdSetDepthWriteEnable(commandBuffer, VK_TRUE);
+
+        m_scene.traverseNodes([&](const glm::mat4& model, uint32_t meshIdx) {
+            const auto& mesh = m_scene.meshes[meshIdx];
+
+            if (m_scene.materials[mesh.materialIdx].alphaMode != Scene::Material::AlphaMode::Opaque) {
+                return;
+            }
+
+            const ShadowPushConstants pc{.mvp = m_sunViewProj * model};
+
+            vkCmdPushConstants(commandBuffer, m_shadowLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+
+            drawMesh(commandBuffer, meshIdx);
+        });
+
+        vkCmdEndRenderPass(commandBuffer);
     }
 
     void recordCommandBuffer(VkCommandBuffer commandBuffer) {
@@ -1121,9 +1450,7 @@ class Assignment final {
         vkCmdEndRenderPass(commandBuffer);
     }
 
-    void makeDrawCall(
-        VkCommandBuffer commandBuffer, const glm::mat4& model, uint32_t meshIdx
-    ) {
+    void makeDrawCall(VkCommandBuffer commandBuffer, const glm::mat4& model, uint32_t meshIdx) {
         // TODO: Assignment 3.1
         // Now, write the model and normal matrix to the push constants. The normal matrix can be obtained
         // by using 'glm::inverseTranspose(glm::mat3(model))'.
@@ -1135,12 +1462,7 @@ class Assignment final {
         const size_t numIndices = mesh.indices.size();
         const uint32_t materialIdx = mesh.materialIdx;
 
-        const VertexPushConstants pc{
-            .model = model,
-            .normal = glm::mat4(
-                glm::inverseTranspose(glm::mat3(model))
-            )
-        };
+        const VertexPushConstants pc{.model = model, .normal = glm::mat4(glm::inverseTranspose(glm::mat3(model)))};
 
         vkCmdPushConstants(commandBuffer, m_pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
 
@@ -1155,7 +1477,18 @@ class Assignment final {
             nullptr
         );
 
+        drawMesh(commandBuffer, meshIdx);
+    }
+
+    void drawMesh(VkCommandBuffer commandBuffer, uint32_t meshIdx) {
+        const auto& mesh = m_scene.meshes[meshIdx];
+        const auto& vertexBuffer = m_vertexBuffers[meshIdx];
+        const auto& indexBuffer = m_indexBuffers[meshIdx];
+
+        const size_t numIndices = mesh.indices.size();
+
         const VkDeviceSize offset = 0;
+
         vkCmdBindVertexBuffers(commandBuffer, 0, 1, &vertexBuffer.buffer, &offset);
 
         vkCmdBindIndexBuffer(commandBuffer, indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -1170,17 +1503,15 @@ class Assignment final {
         FrameUniformBuffer data{};
 
         data.viewProj = m_app.getProjMat() * m_app.getViewMat();
+        data.sunViewProj = m_sunViewProj;
 
-        //ambientInt + sunInt können an 4. stelle gespeichert werden, da nur 3 benötigt sind + bei einem vec3 würde eh auf 16byte (vec4) aufgefüllt werden.
-        data.cameraAmbient = glm::vec4(m_app.getCameraPos(),m_ambientIntensity);
-        data.sunDirection = glm::vec4(m_sunDir,0.f);
-        data.sunRadiance = glm::vec4(m_sunCol,m_sunIntensity);
+        // ambientInt + sunInt können an 4. stelle gespeichert werden, da nur 3 benötigt sind + bei einem vec3 würde eh
+        // auf 16byte (vec4) aufgefüllt werden.
+        data.cameraAmbient = glm::vec4(m_app.getCameraPos(), m_ambientIntensity);
+        data.sunDirection = glm::vec4(m_sunDir, 0.f);
+        data.sunRadiance = glm::vec4(m_sunCol, m_sunIntensity);
 
-        std::memcpy(
-            m_frames[currentFrame].mapped,
-            &data,
-            sizeof(data)
-        );
+        std::memcpy(m_frames[currentFrame].mapped, &data, sizeof(data));
 
         // TODO: Assignment 3.2
         // Write the camera position, the sun's direction, color, and intensity, as well as the ambient

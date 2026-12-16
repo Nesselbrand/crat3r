@@ -18,9 +18,11 @@ layout(location = 2) in vec3 inNormal;
 layout(location = 0) out vec2 fragUv;
 layout(location = 1) out vec3 normal;
 layout(location = 2) out vec3 position;
+layout(location = 3) out vec4 lightPosition;
 
 layout(set = 1, binding = 0) uniform Camera {
   mat4 viewProj;
+  mat4 sunViewProj;
 } camera;
 
 layout(push_constant) uniform PushConstants {
@@ -30,6 +32,8 @@ layout(push_constant) uniform PushConstants {
 
 void main() {
   vec4 world = pc.model * vec4(inPos, 1.0);
+
+  lightPosition = camera.sunViewProj * world;
 
   position = world.xyz;
 
