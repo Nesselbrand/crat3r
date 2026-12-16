@@ -177,11 +177,75 @@ void main() {
     }
 
     if (light.showTiles != 0u && mask != 0u) { //Debug ansicht
-        float fraction = float(bitCount(mask)) / float(max(light.lightCount, 1u));
+        // Position innerhalb des Tiles
+        uvec2 localPos = uvec2(gl_FragCoord.xy) % light.tileSize;
 
-        vec3 debugColor = vec3(fraction, 0.2, 1.0 - fraction);
+        // Tile-Rand erkennen
+        bool border = localPos.x == 0u || localPos.y == 0u;
 
-        color = mix(color, debugColor, 0.2);
+        if (border) {
+            float fraction = float(bitCount(mask))
+            / float(max(light.lightCount, 1u));
+
+            vec3 debugColor = vec3(fraction, 0.2, 1.0 - fraction);
+
+            //color = mix(color, debugColor, 0.8);
+        }
+
+        if (light.showTiles != 0u && mask != 0u) { //Debug ansicht
+            float fraction = float(bitCount(mask)) / float(max(light.lightCount, 1u));
+
+            vec3 debugColor = vec3(fraction, 0.2, 1.0 - fraction);
+
+            color = mix(color, debugColor, 0.2);
+        }
+
+        //        if (light.showTiles != 0u && mask != 0u) {
+        //            uvec2 localPos = uvec2(gl_FragCoord.xy) % light.tileSize;
+        //
+        //            uint columns = light.tileColumns;
+        //            uint rows = uint(masks.length()) / columns;
+        //
+        //            // Bitmasken der Nachbar-Tiles
+        //            uint left = tile.x > 0u
+        //            ? masks[tileIndex - 1u] : 0u;
+        //
+        //            uint right = tile.x + 1u < columns
+        //            ? masks[tileIndex + 1u] : 0u;
+        //
+        //            uint top = tile.y > 0u
+        //            ? masks[tileIndex - columns] : 0u;
+        //
+        //            uint bottom = tile.y + 1u < rows
+        //            ? masks[tileIndex + columns] : 0u;
+        //
+        //            // Nur Grenzen der Lichteinflussbereiche zeichnen
+        //            bool border =
+        //            (localPos.x == 0u &&
+        //            (mask & ~left) != 0u) ||
+        //
+        //            (localPos.x == light.tileSize - 1u &&
+        //            (mask & ~right) != 0u) ||
+        //
+        //            (localPos.y == 0u &&
+        //            (mask & ~top) != 0u) ||
+        //
+        //            (localPos.y == light.tileSize - 1u &&
+        //            (mask & ~bottom) != 0u);
+        //
+        //            if (border) {
+        //                float fraction = float(bitCount(mask))
+        //                / float(max(light.lightCount, 1u));
+        //
+        //                vec3 debugColor = vec3(
+        //                        fraction,
+        //                        0.2,
+        //                        1.0 - fraction
+        //                );
+        //
+        //                color = mix(color, debugColor, 0.9);
+        //            }
+        //        }
     }
 
     outColor = vec4(color, base.a);
