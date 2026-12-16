@@ -36,8 +36,8 @@
 // For point lights, first declare a light struct and add the array of point lights to the uniform buffer.
 
 layout(location = 0) in vec2 fragUv;
-
-layout(location = 0) out vec4 outColor;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec3 position;
 
 layout(binding = 0) uniform sampler2D texSampler;
 
@@ -50,5 +50,8 @@ const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
 
 void main() {
-  outColor = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
+  outColor = vec4(
+          normalize(normal) * 0.5 + 0.5,
+          1.0
+  );
 }
