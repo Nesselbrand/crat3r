@@ -47,6 +47,10 @@ constexpr glm::vec3 hexColor(uint32_t h) {
 
 constexpr uint32_t MAX_LIGHTS = 8;
 
+constexpr uint32_t TILE_SIZE = 16;
+
+static_assert(MAX_LIGHTS <= 32); // Lichter in einem Tile werden als uint32_t gespeichert, der hat 32 bits
+
 constexpr PointLight POINT_LIGHTS[MAX_LIGHTS] = {
     PointLight{glm::vec3(0.204881f, 0.109195f, -0.11035f), 0.16f, hexColor(0xFF6AAF), 18.f},
     PointLight{glm::vec3(0.204881f, 0.109195f, -0.073441f), 0.16f, hexColor(0x6573FF), 18.f},
@@ -89,35 +93,43 @@ struct MaterialUniformBuffer {
     float roughness;
 };
 
+//        FrameUniformBuffer vor 3.4
+//    ┌──────────────────────────────┐
+//    │ viewProj          64 Byte    │ Offset 0
+//    ├──────────────────────────────┤
+//    │                              │
+//    │ Padding          192 Byte    │
+//    │                              │
+//    ├──────────────────────────────┤
+//    │ cameraAmbient     16 Byte    │ Offset 256
+//    │ sunDirection      16 Byte    │ Offset 272
+//    │ sunRadiance       16 Byte    │ Offset 288
+//    ├──────────────────────────────┤
+//    │ Padding          208 Byte    │
+//    └──────────────────────────────┘
 struct FrameUniformBuffer {
     glm::mat4 viewProj;
     glm::mat4 sunViewProj;
 
-    //        FrameUniformBuffer vor 3.4
-    //    ┌──────────────────────────────┐
-    //    │ viewProj          64 Byte    │ Offset 0
-    //    ├──────────────────────────────┤
-    //    │                              │
-    //    │ Padding          192 Byte    │
-    //    │                              │
-    //    ├──────────────────────────────┤
-    //    │ cameraAmbient     16 Byte    │ Offset 256
-    //    │ sunDirection      16 Byte    │ Offset 272
-    //    │ sunRadiance       16 Byte    │ Offset 288
-    //    ├──────────────────────────────┤
-    //    │ Padding          208 Byte    │
-    //    └──────────────────────────────┘
     alignas(256) glm::vec4 cameraAmbient;
     glm::vec4 sunDirection;
     glm::vec4 sunRadiance;
 
     PointLight lights[MAX_LIGHTS];
     uint32_t lightCount;
+
+    uint32_t tileColumns; // Anzahl der Tiles in horizontaler richtung (nur 1x benötigt wegen flattening)
+    uint32_t tileSize;    // größe in pixeln
+    uint32_t showTiles;   // debug
 };
 
 struct FrameData {
     Buffer uniform;
     void* mapped{};
+
+    Buffer tiles; // Für jedes Frame die Tiles speichern
+    void* tileData{};
+
     VkDescriptorSet set{};
 };
 
@@ -169,6 +181,8 @@ class Assignment final {
         createDescriptorPool();
         createMaterialDescriptorSets();
         createFrameDescriptorSets();
+
+        createTileBuffers();
     }
 
     void run() {
@@ -182,6 +196,8 @@ class Assignment final {
                 recordCommandBuffer(commandBuffer);
             },
             [&]() { // onResize
+                freeTileBuffers();
+
                 freeColorResources();
                 freeDepthResources();
                 freeFramebuffer();
@@ -189,6 +205,8 @@ class Assignment final {
                 createColorResources();
                 createDepthResources();
                 createFramebuffer();
+
+                createTileBuffers();
             }
         );
     }
@@ -245,6 +263,9 @@ class Assignment final {
         vkDestroyPipelineLayout(device, m_shadowLayout, nullptr);
 
         vkDestroyRenderPass(device, m_shadowPass, nullptr);
+
+        freeTileBuffers();
+
         m_app.deinit();
     }
 
@@ -291,6 +312,8 @@ class Assignment final {
     VkImageView m_colorView;
 
     VkSampler m_shadowSampler;
+
+    bool m_showTiles = false;
 
     struct TransparentNode {
         glm::mat4 transform;
@@ -457,6 +480,13 @@ class Assignment final {
             VkDescriptorSetLayoutBinding{
                 .binding = 2,
                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+            },
+            VkDescriptorSetLayoutBinding{
+                // StorageBuffer für TileBitMasken
+                .binding = 3,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                 .descriptorCount = 1,
                 .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
             },
@@ -747,7 +777,9 @@ class Assignment final {
         // Update the framebuffer attachment so that the samples are first rendered to the multisampling
         // color image and finally resolved to the render target image.
 
-        const std::array attachments = {m_colorView, m_depthImageView, m_app.getRenderTargetImageView()}; //Hier ColorView als erstes => Reihenfolge muss mit createRenderPass() übereinstimmen
+        const std::array attachments = {
+            m_colorView, m_depthImageView, m_app.getRenderTargetImageView()
+        }; // Hier ColorView als erstes => Reihenfolge muss mit createRenderPass() übereinstimmen
         const VkExtent2D imageExtent = m_app.getRenderTargetExtent();
 
         const VkFramebufferCreateInfo framebufferInfo{
@@ -1218,6 +1250,10 @@ class Assignment final {
                 .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                 .descriptorCount = numMaterials + framesInFlight,
             },
+            VkDescriptorPoolSize{
+                .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .descriptorCount = framesInFlight,
+            },
         };
 
         const VkDescriptorPoolCreateInfo poolInfo{
@@ -1561,6 +1597,8 @@ class Assignment final {
         std::copy_n(POINT_LIGHTS, m_numLights, data.lights);
         data.lightCount = m_numLights;
 
+        updateTiles(m_frames[currentFrame], data); //Curveball
+
         std::memcpy(m_frames[currentFrame].mapped, &data, sizeof(data));
 
         // TODO: Assignment 3.2
@@ -1574,6 +1612,122 @@ class Assignment final {
         // TODO: Assignment 3.6
         // Add the array of point lights (POINT_LIGHTS) and the number of point lights (m_numLights) to
         // the per-frame uniform buffer. Set the size of the array in the uniform buffer to MAX_LIGHTS.
+    }
+
+    static uint32_t tileCount(uint32_t pixels) {
+        return (pixels + TILE_SIZE - 1) / TILE_SIZE; // aufrunden
+    }
+
+    void createTileBuffers() {
+        const auto extent = m_app.getRenderTargetExtent();
+        const auto bytes = sizeof(uint32_t) * tileCount(extent.width) * tileCount(extent.height);
+        const auto allocator = m_app.getAllocator();
+
+        for (auto& frame : m_frames) {
+            VK_CHECK(frame.tiles.init(
+                allocator,
+                bytes,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT // Cpu berechnung
+            ));
+
+            VK_CHECK(vmaMapMemory(allocator, frame.tiles.allocation, &frame.tileData));
+
+            const VkDescriptorBufferInfo buffer{
+                .buffer = frame.tiles.buffer,
+                .offset = 0,
+                .range = bytes,
+            };
+
+            const VkWriteDescriptorSet write{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = frame.set,
+                .dstBinding = 3,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .pBufferInfo = &buffer,
+            };
+
+            vkUpdateDescriptorSets(m_app.getDevice(), 1, &write, 0, nullptr);
+        }
+    }
+
+    void freeTileBuffers() {
+        const auto allocator = m_app.getAllocator();
+        for (auto& frame : m_frames) {
+            vmaUnmapMemory(allocator, frame.tiles.allocation);
+            frame.tiles.deinit(allocator);
+        }
+    }
+
+    static uint32_t intersectLights(const FrameUniformBuffer& data, glm::vec4 plane) {
+        plane /= glm::length(glm::vec3(plane));
+
+        uint32_t mask = 0;
+
+        for (uint32_t i = 0; i < data.lightCount; i++) {
+            const PointLight& light = data.lights[i];
+
+            float distance = glm::dot(plane, glm::vec4(light.pos, 1.0f));
+
+            if (distance >= -light.radius) {
+                mask |= (1u << i);
+            }
+        }
+
+        return mask;
+    }
+
+    void updateTiles(FrameData& frame, FrameUniformBuffer& data) {
+        const auto extent = m_app.getRenderTargetExtent();
+
+        // Anzahl der Spalten und Zeilen
+        uint32_t columns = tileCount(extent.width);
+        uint32_t rows = tileCount(extent.height);
+
+        // Informationen für den Fragmentshader
+        data.tileColumns = columns;
+        data.tileSize = TILE_SIZE;
+        data.showTiles = m_showTiles;
+
+        // Zugriff auf den Storage Buffer
+        uint32_t* masks = static_cast<uint32_t*>(frame.tileData);
+
+        // Zeilen der View-Projection-Matrix
+        glm::mat4 matrix = glm::transpose(data.viewProj);
+
+        glm::vec4 xAxis = matrix[0];
+        glm::vec4 yAxis = matrix[1];
+        glm::vec4 wAxis = matrix[3];
+
+        for (uint32_t y = 0; y < rows; y++) {
+            for (uint32_t x = 0; x < columns; x++) {
+
+                // Tile-Grenzen in NormalizedDeviceCoordinates [-1; 1] umwandeln
+                float left = 2.0f * (x * TILE_SIZE) / extent.width - 1.0f;
+                float right = 2.0f * ((x + 1) * TILE_SIZE) / extent.width - 1.0f;
+                float top = 2.0f * (y * TILE_SIZE) / extent.height - 1.0f;
+                float bottom = 2.0f * ((y + 1) * TILE_SIZE) / extent.height - 1.0f;
+
+                // Vier Begrenzungsebenen erstellen
+                glm::vec4 leftPlane = xAxis - left * wAxis;
+                glm::vec4 rightPlane = right * wAxis - xAxis;
+                glm::vec4 topPlane = yAxis - top * wAxis;
+                glm::vec4 bottomPlane = bottom * wAxis - yAxis;
+
+                // Lichtquellen gegen jede Ebene prüfen
+                uint32_t leftMask = intersectLights(data, leftPlane);
+                uint32_t rightMask = intersectLights(data, rightPlane);
+                uint32_t topMask = intersectLights(data, topPlane);
+                uint32_t bottomMask = intersectLights(data, bottomPlane);
+
+                uint32_t mask = leftMask & rightMask & topMask & bottomMask;
+
+                uint32_t index = y * columns + x;
+
+                masks[index] = mask;
+            }
+        }
     }
 
     //--------------------------------------------------------------------------------------------------
@@ -1607,6 +1761,8 @@ class Assignment final {
         glm::mat4 proj = glm::ortho(-0.5f, 0.5f, -0.5f, 0.5f, 1.f, 2.f);
         proj[1][1] *= -1.f;
         m_sunViewProj = proj * view;
+
+        ImGui::Checkbox("Tile light count", &m_showTiles);
 
         ImGui::NewLine();
 

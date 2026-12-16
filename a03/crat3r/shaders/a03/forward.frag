@@ -32,7 +32,15 @@ layout(set = 1, binding = 1) uniform Lighting {
 
     PointLight lights[8];
     uint lightCount;
+
+    uint tileColumns;
+    uint tileSize;
+    uint showTiles;
 } light;
+
+layout(set = 1, binding = 3) readonly buffer Tiles {
+    uint masks[];
+};
 
 layout(set = 1, binding = 2) uniform sampler2D shadowMap;
 
@@ -113,6 +121,18 @@ float visibility(vec3 n, vec3 l) {
 }
 
 void main() {
+    //curveball
+    uvec2 tile = uvec2(gl_FragCoord.xy) / light.tileSize;
+
+    uint tileIndex = tile.y * light.tileColumns + tile.x;
+
+    uint mask = masks[tileIndex];
+
+
+
+
+
+
     // Materialfarbe
     vec4 base = ubo.baseColor;
 
@@ -132,6 +152,11 @@ void main() {
 
     for (uint i = 0u; i < light.lightCount; ++i) {
 
+        //Curveball
+        if ((mask & (1u << i)) == 0u) { //BitwiseUnd -> vergleich von aktuellem index mit maske
+            continue;
+        }
+
         PointLight point = light.lights[i];
 
         // Vektor vom Fragment zur Lichtquelle
@@ -149,6 +174,14 @@ void main() {
         vec3 dir = normalize(delta);
 
         color += evaluateLight(n, v, dir, base.rgb) * point.col * point.intensity * falloff;
+    }
+
+    if (light.showTiles != 0u && mask != 0u) { //Debug ansicht
+        float fraction = float(bitCount(mask)) / float(max(light.lightCount, 1u));
+
+        vec3 debugColor = vec3(fraction, 0.2, 1.0 - fraction);
+
+        color = mix(color, debugColor, 0.2);
     }
 
     outColor = vec4(color, base.a);
