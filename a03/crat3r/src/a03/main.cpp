@@ -80,6 +80,9 @@ static_assert(sizeof(VertexPushConstants) == 128);
 struct MaterialUniformBuffer {
     glm::vec4 baseColor;
     int32_t hasTexture;
+
+    float metallic;
+    float roughness;
 };
 
 struct FrameUniformBuffer {
