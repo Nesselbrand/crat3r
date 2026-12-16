@@ -39,6 +39,8 @@ layout(location = 0) in vec2 fragUv;
 layout(location = 1) in vec3 normal;
 layout(location = 2) in vec3 position;
 
+layout(location = 0) out vec4 outColor;
+
 layout(binding = 0) uniform sampler2D texSampler;
 
 layout(binding = 1) uniform UniformBuffer {
@@ -50,8 +52,5 @@ const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
 
 void main() {
-  outColor = vec4(
-          normalize(normal) * 0.5 + 0.5,
-          1.0
-  );
+  outColor = vec4(normalize(normal), 1.0);
 }

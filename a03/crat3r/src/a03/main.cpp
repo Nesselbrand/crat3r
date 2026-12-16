@@ -77,6 +77,11 @@ struct VertexPushConstants {
 
 static_assert(sizeof(VertexPushConstants) == 128);
 
+struct MaterialUniformBuffer {
+    glm::vec4 baseColor;
+    int32_t hasTexture;
+};
+
 struct FrameUniformBuffer {
     glm::mat4 viewProj;
 };
@@ -820,6 +825,7 @@ class Assignment final {
         // and map them to CPU memory.
 
         const uint32_t framesInFlight = m_app.getSwapchain().getMaxFramesInFlight();
+        m_frames.resize(framesInFlight);
 
         const auto allocator = m_app.getAllocator();
 
