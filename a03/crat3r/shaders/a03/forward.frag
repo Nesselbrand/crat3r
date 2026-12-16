@@ -17,10 +17,21 @@ layout(set = 0, binding = 1) uniform UniformBuffer {
     float roughness;
 } ubo;
 
+struct PointLight {
+    vec3 pos;
+    float radius;
+
+    vec3 col;
+    float intensity;
+};
+
 layout(set = 1, binding = 1) uniform Lighting {
     vec4 cameraAmbient;
     vec4 sunDirection;
     vec4 sunRadiance;
+
+    PointLight lights[8];
+    uint lightCount;
 } light;
 
 layout(set = 1, binding = 2) uniform sampler2D shadowMap;
@@ -105,18 +116,40 @@ void main() {
     // Materialfarbe
     vec4 base = ubo.baseColor;
 
-    if (ubo.hasTexture != 0) {
-        base *= texture(texSampler, fragUv);
-    }
+    if (ubo.hasTexture != 0) { base *= texture(texSampler, fragUv); }
 
     // Richtungsvektoren
     vec3 n = normalize(normal);
     vec3 v = normalize(light.cameraAmbient.xyz - position);
     vec3 l = -light.sunDirection.xyz;
 
+    // Ambient light
     vec3 color = light.cameraAmbient.w * base.rgb;
 
-    color += visibility(n, l) * evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
+    if (light.sunRadiance.w > 0.0){
+        color += visibility(n, l) * evaluateLight(n, v, l, base.rgb) * light.sunRadiance.rgb * light.sunRadiance.w;
+    }
+
+    for (uint i = 0u; i < light.lightCount; ++i) {
+
+        PointLight point = light.lights[i];
+
+        // Vektor vom Fragment zur Lichtquelle
+        vec3 delta = point.pos - position;
+
+        float d = length(delta);
+        float r = point.radius;
+
+        if (d >= r || d == 0.0) {
+            continue;
+        }
+
+        float falloff = (1.0 / (d * d + 1.0)) * pow(max(1.0 - pow(d / r, 4.0), 0.0), 2.0);
+
+        vec3 dir = normalize(delta);
+
+        color += evaluateLight(n, v, dir, base.rgb) * point.col * point.intensity * falloff;
+    }
 
     outColor = vec4(color, base.a);
 }

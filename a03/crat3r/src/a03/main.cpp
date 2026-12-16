@@ -111,6 +111,8 @@ struct FrameUniformBuffer {
     glm::vec4 sunDirection;
     glm::vec4 sunRadiance;
 
+    PointLight lights[MAX_LIGHTS];
+    uint32_t lightCount;
 };
 
 struct FrameData {
@@ -1165,7 +1167,7 @@ class Assignment final {
         const std::array poolSizes = {
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                .descriptorCount = numMaterials + 2 * framesInFlight, //aus 3.2
+                .descriptorCount = numMaterials + 2 * framesInFlight, // aus 3.2
             },
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -1510,6 +1512,10 @@ class Assignment final {
         data.cameraAmbient = glm::vec4(m_app.getCameraPos(), m_ambientIntensity);
         data.sunDirection = glm::vec4(m_sunDir, 0.f);
         data.sunRadiance = glm::vec4(m_sunCol, m_sunIntensity);
+
+        std::copy_n(POINT_LIGHTS, m_numLights, data.lights);
+        data.lightCount = m_numLights;
+
 
         std::memcpy(m_frames[currentFrame].mapped, &data, sizeof(data));
 
