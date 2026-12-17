@@ -898,7 +898,6 @@ class Assignment final {
 
         const VkPipelineLayoutCreateInfo info{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-
             .pushConstantRangeCount = 1,
             .pPushConstantRanges = &range,
         };
@@ -940,37 +939,28 @@ class Assignment final {
             .offset = offsetof(Scene::Vertex, pos),
         };
 
-        // Vertex Input
         const VkPipelineVertexInputStateCreateInfo vertexInputInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-
             .vertexBindingDescriptionCount = 1,
             .pVertexBindingDescriptions = &bindingDescription,
-
             .vertexAttributeDescriptionCount = 1,
             .pVertexAttributeDescriptions = &attributeDescription,
         };
 
-        // Input Assembly
         const VkPipelineInputAssemblyStateCreateInfo inputAssembly{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-
             .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
             .primitiveRestartEnable = VK_FALSE,
         };
 
-        // Viewport
         const VkPipelineViewportStateCreateInfo viewportState{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
-
             .viewportCount = 1,
             .scissorCount = 1,
         };
 
-        // Rasterizer
         const VkPipelineRasterizationStateCreateInfo rasterizer{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-
             .depthClampEnable = VK_FALSE,
             .rasterizerDiscardEnable = VK_FALSE,
             .polygonMode = VK_POLYGON_MODE_FILL,
@@ -980,22 +970,17 @@ class Assignment final {
             .lineWidth = 1.0f,
         };
 
-        // Multisampling
         const VkPipelineMultisampleStateCreateInfo multisampling{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-
             .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
             .sampleShadingEnable = VK_FALSE,
         };
 
-        // Depth Testing
         const VkPipelineDepthStencilStateCreateInfo depthStencilState{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
-
             .depthTestEnable = VK_TRUE,
             .depthWriteEnable = VK_TRUE,
             .depthCompareOp = VK_COMPARE_OP_LESS,
-
             .depthBoundsTestEnable = VK_FALSE,
             .stencilTestEnable = VK_FALSE,
         };
@@ -1007,7 +992,6 @@ class Assignment final {
 
         const VkPipelineDynamicStateCreateInfo dynamicState{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-
             .dynamicStateCount = dynamicStates.size(),
             .pDynamicStates = dynamicStates.data(),
         };
@@ -1015,25 +999,19 @@ class Assignment final {
         // Graphics Pipeline
         const VkGraphicsPipelineCreateInfo pipelineInfo{
             .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-
             .stageCount = 1,
             .pStages = &vertShaderStageInfo,
-
             .pVertexInputState = &vertexInputInfo,
             .pInputAssemblyState = &inputAssembly,
             .pViewportState = &viewportState,
             .pRasterizationState = &rasterizer,
             .pMultisampleState = &multisampling,
             .pDepthStencilState = &depthStencilState,
-
             .pColorBlendState = nullptr,
-
             .pDynamicState = &dynamicState,
-
             .layout = m_shadowLayout,
             .renderPass = m_shadowPass,
             .subpass = 0,
-
             .basePipelineHandle = VK_NULL_HANDLE,
         };
 
@@ -1085,8 +1063,7 @@ class Assignment final {
             .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
             .magFilter = VK_FILTER_NEAREST,
             .minFilter = VK_FILTER_NEAREST,
-            .addressModeU =
-                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, // Beim Sampeln auserhalb der Map wird die Randfarbe geliefert
+            .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, // Beim Sampeln auserhalb der Map wird die Randfarbe geliefert
             .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
             .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
             .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, // Definierte Randfarbe 1.0 => Maximale Tiefe
@@ -1506,6 +1483,7 @@ class Assignment final {
             0,
             nullptr
         );
+
         vkCmdSetDepthWriteEnable(commandBuffer, VK_TRUE);
 
         m_transparentNodes.clear();
@@ -1709,7 +1687,7 @@ class Assignment final {
                 float top = 2.0f * (y * TILE_SIZE) / extent.height - 1.0f;
                 float bottom = 2.0f * ((y + 1) * TILE_SIZE) / extent.height - 1.0f;
 
-                // Vier Begrenzungsebenen erstellen
+                // Vier ebenen erstellen
                 glm::vec4 leftPlane = xAxis - left * wAxis;
                 glm::vec4 rightPlane = right * wAxis - xAxis;
                 glm::vec4 topPlane = yAxis - top * wAxis;

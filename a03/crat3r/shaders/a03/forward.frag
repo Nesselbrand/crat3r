@@ -55,7 +55,7 @@ vec3 evaluateLight(vec3 n, vec3 v, vec3 l, vec3 albedo) {
     float nl = dot(n, l);
     float nv = dot(n, v);
 
-    if (nl <= 0.0 || nv <= 0.0) {
+    if (nl <= 0.0 || nv <= 0.0) { //Kamera oder Licht auf Rückseite der Oberfläche
         return vec3(0.0);
     }
 
@@ -66,25 +66,24 @@ vec3 evaluateLight(vec3 n, vec3 v, vec3 l, vec3 albedo) {
 
     float r = clamp(ubo.roughness, 0.045, 1.0); //Min Roughness > 0 => dann keine extrem hohe Helligkeitswerte
 
-    // Normal Distribution Function (GGX)
+    // Normal Distribution Function
+    // Beschreibt wie viele kleine Oberflächen passend zum Halfway Vektor stehen
     float a2 = r * r * r * r;
     float d = (1.0 - nh * nh) + nh * nh * a2;
     float distribution = a2 / (PI * d * d);
 
-    // Geometry Function (Smith mit Schlick-GGX)
+    // Geometry Function
+    // Erhebungen können sich gegenseittig verdecken
     float k = (r + 1.0) * (r + 1.0) / 8.0;
-
     float geometry = schlickGGX(nl, k) * schlickGGX(nv, k);
 
     // Fresnel (Schlick)
+    // Winkelabhängigkeit der Reflexion
     vec3 f0 = mix(vec3(0.04), albedo, ubo.metallic);
-
     vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
 
-    // Specular
     vec3 specular = distribution * geometry * fresnel / max(4.0 * nl * nv, 0.00001); //max verhindert div durch 0
 
-    // Diffuse
     vec3 diffuse = (1.0 - fresnel) * (1.0 - ubo.metallic) * albedo * INV_PI;
 
     return (diffuse + specular) * nl;
@@ -94,7 +93,7 @@ float visibility(vec3 n, vec3 l) {
     // Perspektivische Division
     vec3 p = lightPosition.xyz / lightPosition.w;
 
-    // NDC in Texturkoordinaten umwandeln
+    // NormalizedDeviceCoords in Texturkoordinaten umwandeln
     vec2 uv = p.xy * 0.5 + 0.5; // von [-1; 1] nach [0; 1]
 
     // Shadow Acne reduzieren
@@ -177,20 +176,17 @@ void main() {
     }
 
     if (light.showTiles != 0u && mask != 0u) { //Debug ansicht
-        // Position innerhalb des Tiles
-        uvec2 localPos = uvec2(gl_FragCoord.xy) % light.tileSize;
-
-        // Tile-Rand erkennen
-        bool border = localPos.x == 0u || localPos.y == 0u;
-
-        if (border) {
-            float fraction = float(bitCount(mask))
-            / float(max(light.lightCount, 1u));
-
-            vec3 debugColor = vec3(fraction, 0.2, 1.0 - fraction);
-
-            //color = mix(color, debugColor, 0.8);
-        }
+//                // Position innerhalb des Tiles
+//                uvec2 localPos = uvec2(gl_FragCoord.xy) % light.tileSize;
+//                // Tile-Rand erkennen
+//                bool border = localPos.x == 0u || localPos.y == 0u;
+//                if (border) {
+//                    float fraction = float(bitCount(mask)) / float(max(light.lightCount, 1u));
+//
+//                    vec3 debugColor = vec3(fraction, 0.2, 1.0 - fraction);
+//
+//                    color = mix(color, debugColor, 0.8);
+//                }
 
         if (light.showTiles != 0u && mask != 0u) { //Debug ansicht
             float fraction = float(bitCount(mask)) / float(max(light.lightCount, 1u));
@@ -200,52 +196,42 @@ void main() {
             color = mix(color, debugColor, 0.2);
         }
 
-        //        if (light.showTiles != 0u && mask != 0u) {
-        //            uvec2 localPos = uvec2(gl_FragCoord.xy) % light.tileSize;
-        //
-        //            uint columns = light.tileColumns;
-        //            uint rows = uint(masks.length()) / columns;
-        //
-        //            // Bitmasken der Nachbar-Tiles
-        //            uint left = tile.x > 0u
-        //            ? masks[tileIndex - 1u] : 0u;
-        //
-        //            uint right = tile.x + 1u < columns
-        //            ? masks[tileIndex + 1u] : 0u;
-        //
-        //            uint top = tile.y > 0u
-        //            ? masks[tileIndex - columns] : 0u;
-        //
-        //            uint bottom = tile.y + 1u < rows
-        //            ? masks[tileIndex + columns] : 0u;
-        //
-        //            // Nur Grenzen der Lichteinflussbereiche zeichnen
-        //            bool border =
-        //            (localPos.x == 0u &&
-        //            (mask & ~left) != 0u) ||
-        //
-        //            (localPos.x == light.tileSize - 1u &&
-        //            (mask & ~right) != 0u) ||
-        //
-        //            (localPos.y == 0u &&
-        //            (mask & ~top) != 0u) ||
-        //
-        //            (localPos.y == light.tileSize - 1u &&
-        //            (mask & ~bottom) != 0u);
-        //
-        //            if (border) {
-        //                float fraction = float(bitCount(mask))
-        //                / float(max(light.lightCount, 1u));
-        //
-        //                vec3 debugColor = vec3(
-        //                        fraction,
-        //                        0.2,
-        //                        1.0 - fraction
-        //                );
-        //
-        //                color = mix(color, debugColor, 0.9);
-        //            }
-        //        }
+        if (light.showTiles != 0u && mask != 0u) {
+            uvec2 localPos = uvec2(gl_FragCoord.xy) % light.tileSize;
+
+            uint columns = light.tileColumns;
+            uint rows = uint(masks.length()) / columns;
+
+            // Bitmasken der Nachbar-Tiles
+            uint left = tile.x > 0u? masks[tileIndex - 1u] : 0u;
+            uint right = tile.x + 1u < columns? masks[tileIndex + 1u] : 0u;
+            uint top = tile.y > 0u? masks[tileIndex - columns] : 0u;
+            uint bottom = tile.y + 1u < rows? masks[tileIndex + columns] : 0u;
+
+            // Nur Grenzen der Lichteinflussbereiche zeichnen
+            bool border = (localPos.x == 0u && (mask & ~left) != 0u)
+            || (localPos.x == light.tileSize - 1u && (mask & ~right) != 0u)
+            || (localPos.y == 0u && (mask & ~top) != 0u)
+            || (localPos.y == light.tileSize - 1u && (mask & ~bottom) != 0u);
+
+            if (border) {
+                float fraction = float(bitCount(mask)) / float(max(light.lightCount, 1u));
+
+//                vec3 debugColor = vec3(
+//                        fraction,
+//                        0.2,
+//                        1.0 - fraction
+//                );
+
+                vec3 debugColor = vec3(
+                        1,
+                        1,
+                        1
+                );
+
+                color = mix(color, debugColor, 0.9);
+            }
+        }
     }
 
     outColor = vec4(color, base.a);
