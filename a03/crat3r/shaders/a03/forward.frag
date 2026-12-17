@@ -176,17 +176,17 @@ void main() {
     }
 
     if (light.showTiles != 0u && mask != 0u) { //Debug ansicht
-//                // Position innerhalb des Tiles
-//                uvec2 localPos = uvec2(gl_FragCoord.xy) % light.tileSize;
-//                // Tile-Rand erkennen
-//                bool border = localPos.x == 0u || localPos.y == 0u;
-//                if (border) {
-//                    float fraction = float(bitCount(mask)) / float(max(light.lightCount, 1u));
-//
-//                    vec3 debugColor = vec3(fraction, 0.2, 1.0 - fraction);
-//
-//                    color = mix(color, debugColor, 0.8);
-//                }
+                // Position innerhalb des Tiles
+                uvec2 localPos = uvec2(gl_FragCoord.xy) % light.tileSize;
+                // Tile-Rand erkennen
+                bool border = localPos.x == 0u || localPos.y == 0u;
+                if (border) {
+                    float fraction = float(bitCount(mask)) / float(max(light.lightCount, 1u));
+
+                    vec3 debugColor = vec3(fraction, 0.2, 1.0 - fraction);
+
+                    color = mix(color, debugColor, 0.8);
+                }
 
         if (light.showTiles != 0u && mask != 0u) { //Debug ansicht
             float fraction = float(bitCount(mask)) / float(max(light.lightCount, 1u));
